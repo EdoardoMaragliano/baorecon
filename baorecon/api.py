@@ -18,6 +18,7 @@ def reconstruct_positions(
     device: str = "cpu",
     solver_type: str = "multigrid",
     cellsize: Optional[float] = None,
+    beta: Optional[float] = None,
     **kwargs,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """Reconstruct (shift) data and random positions in one call.
@@ -27,9 +28,11 @@ def reconstruct_positions(
     data_pos, random_pos : ndarray, shape (N, 3)
         Cartesian positions of the data and random catalogues.
     f : float
-        Growth rate.
+        True growth rate; used only in the line-of-sight term of the shift.
     bias : float
-        Linear bias.
+        Amplitude of the observed field (``delta_obs = bias * delta_m``); it only
+        normalises the density. For a sample contaminated by unclustered
+        interlopers (purity ``P``) this is the effective bias ``b * P``.
     nmesh : int, optional
         Mesh size per axis. Default 256.
     smoothing : float, optional
@@ -46,6 +49,9 @@ def reconstruct_positions(
         Target (isotropic) cell size. Mutually exclusive with ``nmesh``; when
         given, the per-axis grid is derived from the catalogue extent and
         ``nmesh`` is ignored.
+    beta : float, optional
+        RSD parameter used by the solver. Default ``f / bias``; pass ``f / b``
+        (true bias) for a contaminated sample. It does not override ``f``.
     **kwargs
         Forwarded to :class:`~baorecon.reconstruction.bao_reconstructor.BAOReconstructor`
         as constructor arguments -- ``bias`` aside, that is where ``rectype``,
@@ -82,6 +88,7 @@ def reconstruct_positions(
         los=los,
         device=device,
         solver_type=solver_type,
+        beta=beta,
         **kwargs,
     )
     return reconstructor.run_reconstruction()

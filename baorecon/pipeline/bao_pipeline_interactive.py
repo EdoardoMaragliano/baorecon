@@ -221,6 +221,7 @@ class ReconstructionPipelineInteractive:
             rectype=reconstruction_cfg.get("rectype", "rec-sym"),
             f=float(reconstruction_cfg.get("f", 0.88)),
             bias=float(reconstruction_cfg.get("bias", 1.0)),
+            beta=None if reconstruction_cfg.get("beta") is None else float(reconstruction_cfg["beta"]),
             MAS=reconstruction_cfg.get("MAS", "CIC"),
             dtype=self.dtype,
             threshold_randoms=float(reconstruction_cfg.get("threshold_randoms", 0.7)),

@@ -32,7 +32,27 @@ _AXIS_INDEX = {"x": 0, "y": 1, "z": 2}
 
 
 class BAOReconstructor:
-    """Unified BAO reconstruction orchestrator (FFT or multigrid solver)."""
+    """Unified BAO reconstruction orchestrator (FFT or multigrid solver).
+
+    The growth rate, the bias and beta play three independent roles:
+
+    Parameters
+    ----------
+    f : float
+        True growth rate. Used only in the line-of-sight (RSD) term of the
+        shift applied to the positions.
+    bias : float
+        Amplitude of the observed field, ``delta_obs = bias * delta_m``. It only
+        normalises the density: the solver receives ``delta_obs / bias``. For a
+        sample contaminated by unclustered interlopers (purity ``P``) this is
+        the effective bias ``b * P``.
+    beta : float, optional
+        RSD parameter used by the solver. Defaults to ``f / bias``. Pass it
+        explicitly when it differs from that ratio, e.g. ``f / b`` (the true
+        bias) for a contaminated sample. Unlike ``pyrecon``'s
+        ``set_cosmo(beta=...)``, it does *not* override ``f``. Ignored in real
+        space.
+    """
 
     def __init__(
         self,
@@ -61,6 +81,7 @@ class BAOReconstructor:
         device: str = "cpu",
         cellsize: Optional[float] = None,
         mas_parallel: bool = False,
+        beta: Optional[float] = None,
         **kwargs,
     ) -> None:
         # Nothing below reads **kwargs, so anything landing there would be
@@ -92,6 +113,10 @@ class BAOReconstructor:
             raise ValueError("bias must be provided!")
         if f is None:
             raise ValueError("growth rate f must be provided!")
+        if beta is not None:
+            beta = float(beta)
+            if not np.isfinite(beta) or beta < 0:
+                raise ValueError(f"beta must be a finite non-negative number, got {beta}")
 
         # Cast the (often float64) input catalogues to the working precision
         # (float32 by default). This is the single biggest memory saving: the
@@ -144,6 +169,11 @@ class BAOReconstructor:
         self._pbc = pbc
         self._f = f
         self._bias = bias
+        # None means "default to f / bias", resolved on access by the `beta`
+        # property (so it follows f and bias rather than freezing their ratio).
+        self._beta = beta
+        if beta is not None and self._RSDspace == "RealSpace":
+            logger.warning("beta=%s is ignored in RealSpace.", beta)
         self._threshold_randoms = threshold_randoms
         self._solver_type = solver_type
         # One bag for solver options, so a caller can reach them either through the
@@ -198,10 +228,11 @@ class BAOReconstructor:
     def solver(self):
         if self._solver is None:
             logger.debug(f"Initializing {self._solver_type.upper()} solver ({self._device})...")
-            # The solvers take the matter field delta_g / b (built that way by the
-            # density manager) and beta = f / b; the bias never reaches them.
+            # The solvers take the matter field delta_obs / bias (built that way by
+            # the density manager) and beta (f / bias unless given); neither f nor
+            # the bias reaches them.
             delta = self.delta_on_mesh
-            beta = self._f / self._bias
+            beta = self.beta
 
             if self._solver_type == "ifft":
                 n_iter = self._solver_args.get("n_iterations", 3)
@@ -274,6 +305,11 @@ class BAOReconstructor:
         return self._bias
 
     @property
+    def beta(self):
+        """RSD parameter passed to the solver: the given value, or ``f / bias``."""
+        return self._f / self._bias if self._beta is None else self._beta
+
+    @property
     def dtype(self):
         return self._dtype
 
@@ -298,6 +334,8 @@ class BAOReconstructor:
         logger.info(f"RSD Space: {self._RSDspace}")
         logger.info(f"Growth rate f: {self._f}")
         logger.info(f"Bias: {self._bias}")
+        beta_src = "f/bias" if self._beta is None else "given"
+        logger.info(f"Beta (solver): {self.beta} ({beta_src})")
         logger.info(f"Data points: {len(self.data_pos)}")
         logger.info(f"Random points: {len(self.random_pos)}")
         logger.info(f"mas parallel is: {self.mas_parallel}")
