@@ -121,7 +121,8 @@ class BAOReconstructor:
             device=device,
             threshold_randoms=threshold_randoms,
             cellsize=cellsize,
-            mas_parallel=mas_parallel
+            mas_parallel=mas_parallel,
+            bias=bias,   # delta_on_mesh is the matter field delta_g / b
         )
 
         # Read back the resolved geometry (nmesh/boxsize may be derived from cellsize).
@@ -197,29 +198,33 @@ class BAOReconstructor:
     def solver(self):
         if self._solver is None:
             logger.debug(f"Initializing {self._solver_type.upper()} solver ({self._device})...")
+            # The solvers take the matter field delta_g / b (built that way by the
+            # density manager) and beta = f / b; the bias never reaches them.
+            delta = self.delta_on_mesh
+            beta = self._f / self._bias
+
             if self._solver_type == "ifft":
                 n_iter = self._solver_args.get("n_iterations", 3)
                 self._solver = self._solver_class(
-                    delta_on_mesh=self.delta_on_mesh,
+                    delta_on_mesh=delta,
                     mesh=self.mesh,
                     los=self._los_strategy,
-                    f=self._f,
-                    bias=self._bias,
+                    beta=beta,
                     RSDspace=self._RSDspace,
                     n_iterations=n_iter,
                     pbc=self._pbc,
                 )
-            else:  # multigrid 
-                delta_on_mesh = self.delta_on_mesh
-                if CUPY_AVAILABLE and isinstance(delta_on_mesh, cp.ndarray):
-                    delta_on_mesh = cp.asnumpy(delta_on_mesh)
+            else:  # multigrid
+                # CPU-only solver: a device grid is transferred to the host.
+                if CUPY_AVAILABLE and isinstance(delta, cp.ndarray):
+                    delta = cp.asnumpy(delta)
                 smoother = self._solver_args.get("smoother", "jacobi")
                 self._solver = self._solver_class(
-                    delta_on_mesh=delta_on_mesh,
+                    delta_on_mesh=delta,
                     mesh=self.mesh,
                     los=self._los_strategy,
-                    f=self._f if self._RSDspace == "RedshiftSpace" else 0.0,
-                    bias=self._bias,
+                    # The multigrid operator applies beta whatever RSDspace is.
+                    beta=beta if self._RSDspace == "RedshiftSpace" else 0.0,
                     RSDspace=self._RSDspace,
                     use_plane_parallel=self._los is not None,
                     smoother=smoother,

@@ -131,8 +131,8 @@ def test_displacement_scalar_equals_cubic_array():
     delta -= delta.mean()
 
     los = FixedAxisLOS(2)
-    psi_scalar = FFTSolverCPU(delta, _mesh(L, N), los=los, f=0.0, bias=1.0, RSDspace="RealSpace").displacement
-    psi_array = FFTSolverCPU(delta, _mesh([L, L, L], N), los=los, f=0.0, bias=1.0, RSDspace="RealSpace").displacement
+    psi_scalar = FFTSolverCPU(delta, _mesh(L, N), los=los, beta=0.0, RSDspace="RealSpace").displacement
+    psi_array = FFTSolverCPU(delta, _mesh([L, L, L], N), los=los, beta=0.0, RSDspace="RealSpace").displacement
     np.testing.assert_array_equal(psi_scalar, psi_array)
 
 
@@ -144,7 +144,7 @@ def test_displacement_rectangular_box_runs():
     delta -= delta.mean()
 
     mesh = _mesh(boxsize, N)
-    psi = FFTSolverCPU(delta, mesh, los=FixedAxisLOS(2), f=0.0, bias=1.0, RSDspace="RealSpace").displacement
+    psi = FFTSolverCPU(delta, mesh, los=FixedAxisLOS(2), beta=0.0, RSDspace="RealSpace").displacement
     assert psi.shape == (N, N, N, 3)
     assert np.isfinite(psi).all()
     np.testing.assert_allclose(psi.mean(axis=(0, 1, 2)), [0.0, 0.0, 0.0], atol=1e-10)
@@ -173,7 +173,7 @@ def test_redshift_space_displacement_on_real_mesh(boxsize):
     delta -= delta.mean()
 
     mesh = Mesh(nmesh=N, boxsize=boxsize, boxcentre=box / 2)
-    psi = FFTSolverCPU(delta, mesh, los=FixedAxisLOS(2), f=0.8, bias=2.0,
+    psi = FFTSolverCPU(delta, mesh, los=FixedAxisLOS(2), beta=0.4,
                        RSDspace="RedshiftSpace").displacement
     assert psi.shape == (N, N, N, 3)
     assert np.isfinite(psi).all()
@@ -289,8 +289,8 @@ def test_fft_and_multigrid_readout_agree_on_per_axis_nmesh(nmesh, boxsize):
 
     mesh = _mesh(boxsize, nmesh, boxcentre=centre)
     los = FixedAxisLOS(2)
-    fft = FFTSolverCPU(delta, mesh, los=los, f=0.0, bias=1.0, RSDspace="RealSpace")
-    mg = MultigridSolver(delta, mesh, los=los, f=0.0, bias=1.0, RSDspace="RealSpace",
+    fft = FFTSolverCPU(delta, mesh, los=los, beta=0.0, RSDspace="RealSpace")
+    mg = MultigridSolver(delta, mesh, los=los, beta=0.0, RSDspace="RealSpace",
                          use_plane_parallel=True)
 
     rng = np.random.RandomState(3)

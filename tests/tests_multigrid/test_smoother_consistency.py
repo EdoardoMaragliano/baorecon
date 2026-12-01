@@ -209,7 +209,7 @@ def test_deterministic(smoother):
 # ---------------------------------------------------------------------------
 def _public_solver(delta, mesh, smoother):
     return MultigridSolver(
-        delta, mesh, f=0.8, bias=2.0, los=FixedAxisLOS(2),
+        delta, mesh, beta=0.4, los=FixedAxisLOS(2),
         RSDspace="RedshiftSpace", use_plane_parallel=True, smoother=smoother,
     )
 

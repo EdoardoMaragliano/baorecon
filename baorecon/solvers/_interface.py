@@ -30,17 +30,24 @@ def _as_array(arr):
 
 
 class PoissonSolver(ABC):
-    """Base class producing a potential and a displacement field from delta."""
+    """Base class producing a potential and a displacement field from delta.
 
-    def __init__(self, delta_on_mesh, mesh, f=None, bias=1.0, RSDspace="RealSpace", pbc=False) -> None:
+    Parameters
+    ----------
+    delta_on_mesh : array
+        Matter overdensity on the mesh, i.e. delta_g / b (already bias-corrected).
+    beta : float or None
+        RSD parameter f/b; None is treated as 0 (no RSD correction).
+    """
+
+    def __init__(self, delta_on_mesh, mesh, beta=None, RSDspace="RealSpace", pbc=False) -> None:
+        # delta_on_mesh must be the matter field (already divided by bias)
         self.delta_on_mesh = _as_array(delta_on_mesh)
         self.mesh = mesh
         # Whether the box is periodic: the read-out then wraps the coordinates
         # into [0, boxsize) and the stencil, as survey_to_box_frame + kernels did.
         self._pbc = bool(pbc)
-        self.f = f
-        self.bias = bias
-        self.beta = (self.f / self.bias) if (self.f is not None and self.bias != 0) else 0.0
+        self.beta = float(beta) if (beta is not None) else 0.0
         self.RSDspace = RSDspace
 
         self._potential: Optional[np.ndarray] = None

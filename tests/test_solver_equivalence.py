@@ -41,8 +41,8 @@ def test_solvers_agree_realspace():
     mesh = Mesh(N, 100.0, np.array([50.0, 50.0, 50.0]))
     los = FixedAxisLOS(2)
 
-    fft = FFTSolverCPU(delta, mesh, los=los, f=0.0, bias=1.0, RSDspace="RealSpace")
-    mg = MultigridSolver(delta, mesh, los=los, f=0.0, bias=1.0, RSDspace="RealSpace",
+    fft = FFTSolverCPU(delta, mesh, los=los, beta=0.0, RSDspace="RealSpace")
+    mg = MultigridSolver(delta, mesh, los=los, beta=0.0, RSDspace="RealSpace",
                          use_plane_parallel=True)
 
     d1 = fft.displacement
@@ -62,8 +62,8 @@ def test_solvers_agree_redshiftspace():
     mesh = Mesh(N, 100.0, np.array([50.0, 50.0, 50.0]))
     los = FixedAxisLOS(2)
 
-    fft = FFTSolverCPU(delta, mesh, los=los, f=0.8, bias=1.0, RSDspace="RedshiftSpace")
-    mg = MultigridSolver(delta, mesh, los=los, f=0.8, bias=1.0, RSDspace="RedshiftSpace",
+    fft = FFTSolverCPU(delta, mesh, los=los, beta=0.8, RSDspace="RedshiftSpace")
+    mg = MultigridSolver(delta, mesh, los=los, beta=0.8, RSDspace="RedshiftSpace",
                          use_plane_parallel=True)
 
     d1 = fft.displacement

@@ -62,8 +62,8 @@ def compute_k2(k_comps):
     return k2
 
 
-def build_inv_k2(k_comps, bias=1.0):
-    """Return ``1 / (bias * |k|^2)`` as a single real half-grid.
+def build_inv_k2(k_comps):
+    """Return ``1 / |k|^2`` as a single real half-grid.
 
     Wraps :func:`compute_k2` and inverts it in place, handling the ``k=0`` DC
     mode (set to 0 in the output). Array-module agnostic: on CuPy inputs the
@@ -80,7 +80,6 @@ def build_inv_k2(k_comps, bias=1.0):
         xp = np
 
     k2[0, 0, 0] = 1.0
-    k2 *= bias
     xp.divide(1.0, k2, out=k2)
     k2[0, 0, 0] = 0.0
     return k2

@@ -89,7 +89,7 @@ def test_multigrid_anisotropic_runs():
     delta -= delta.mean()
     mesh = Mesh(nmesh=N, boxsize=[100.0, 100.0, 200.0], boxcentre=[50, 50, 100])
 
-    mg = MultigridSolver(delta, mesh, los=FixedAxisLOS(2), f=0.0, bias=1.0,
+    mg = MultigridSolver(delta, mesh, los=FixedAxisLOS(2), beta=0.0,
                          RSDspace="RealSpace", use_plane_parallel=True)
     psi = mg.displacement
     assert psi.shape == (16, 16, 32, 3)
@@ -100,7 +100,7 @@ def test_multigrid_rejects_non_friendly_nmesh():
     mesh = Mesh(nmesh=36, boxsize=100.0, boxcentre=[50, 50, 50])
     with pytest.raises(ValueError):
         MultigridSolver(np.zeros((36, 36, 36)), mesh, los=FixedAxisLOS(2),
-                        f=0.0, bias=1.0).displacement
+                        beta=0.0).displacement
 
 
 def test_multigrid_warns_when_unbalanced():
@@ -108,7 +108,7 @@ def test_multigrid_warns_when_unbalanced():
     mesh = Mesh(nmesh=[8, 8, 64], boxsize=[100.0, 100.0, 800.0], boxcentre=[50, 50, 400])
     delta = np.zeros((8, 8, 64))
     with pytest.warns(UserWarning):
-        MultigridSolver(delta, mesh, los=FixedAxisLOS(2), f=0.0, bias=1.0).displacement
+        MultigridSolver(delta, mesh, los=FixedAxisLOS(2), beta=0.0).displacement
 
 
 # ==========================================

@@ -178,7 +178,7 @@ def supported(los, n_iterations) -> bool:
     return getattr(los, "min_corner", None) is not None
 
 
-def displacement_inplace(delta, mesh, los, f, bias, beta, n_iterations):
+def displacement_inplace(delta, mesh, los, beta, n_iterations):
     """Compute the displacement field with the in-place pyfftw path.
 
     Same physics as :meth:`FFTSolverCPU._compute_displacement_iterative_potential`
@@ -186,6 +186,9 @@ def displacement_inplace(delta, mesh, los, f, bias, beta, n_iterations):
     psi = grad(phi)), but every transform reuses a single padded buffer. Returns an
     ``(N,N,N,3)`` array in the delta's working precision (the layout the
     interpolation kernels require).
+
+    ``delta`` is the matter overdensity (delta_g / b) and ``beta = f / b``;
+    the bias itself never enters here.
     """
     # Stay type-neutral: follow the delta's floating precision instead of pinning
     # the whole path (buffers, wavevectors, outputs) to float32.
@@ -194,7 +197,7 @@ def displacement_inplace(delta, mesh, los, f, bias, beta, n_iterations):
     shape = delta.shape
     kx, ky, kz = prepare_k_components(mesh.cell_size, mesh.nmesh, dtype=work_dtype)
     k_broadcast = (kx[:, None, None], ky[None, :, None], kz[None, None, :])
-    inv_k2_bias = build_inv_k2((kx, ky, kz), bias=bias)   # (N,N,nc) real
+    inv_k2 = build_inv_k2((kx, ky, kz))   # (N,N,nc) real
 
     axis = getattr(los, "axis", None)
     fft = _InPlaceRFFT(shape, threads=_threads(), dtype=work_dtype)
@@ -216,7 +219,7 @@ def displacement_inplace(delta, mesh, los, f, bias, beta, n_iterations):
         if axis is not None:
             k_axis = k_broadcast[axis]
             # Gradient of the potential along the LOS axis: grad_a = d_a phi.
-            complex_view *= inv_k2_bias
+            complex_view *= inv_k2
             complex_view *= k_axis
             complex_view *= -_IMAG_UNIT
             fft.backward()          # real_view = grad_a
@@ -231,7 +234,7 @@ def displacement_inplace(delta, mesh, los, f, bias, beta, n_iterations):
             delta_k_saved[...] = complex_view   # preserve delta_k across the 3 components
             for component in range(3):
                 complex_view[...] = delta_k_saved
-                complex_view *= inv_k2_bias
+                complex_view *= inv_k2
                 complex_view *= k_broadcast[component]
                 complex_view *= -_IMAG_UNIT
                 fft.backward()      # real_view = grad_i
@@ -247,8 +250,8 @@ def displacement_inplace(delta, mesh, los, f, bias, beta, n_iterations):
             complex_view[...] = divergence_accum
             fft.backward()          # real_view = correction
 
-        # Burden update: reconstructed density = delta - f * div(parallel).
-        real_view *= -f
+        # Burden update: reconstructed density = delta_matter - beta * div(parallel).
+        real_view *= -beta
         if iteration == 0:
             real_view /= (1 + beta)
         real_view += delta
@@ -263,7 +266,7 @@ def displacement_inplace(delta, mesh, los, f, bias, beta, n_iterations):
     displacement = np.empty(shape + (3,), dtype=work_dtype)
     for component in range(3):
         complex_view[...] = delta_k
-        complex_view *= inv_k2_bias
+        complex_view *= inv_k2
         complex_view *= k_broadcast[component]
         complex_view *= _IMAG_UNIT
         fft.backward()

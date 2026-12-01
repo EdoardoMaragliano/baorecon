@@ -68,11 +68,11 @@ def test_displacement_inplace_matches_scipy_fixed_axis(basic_setup, n_iterations
     los = FixedAxisLOS(2)
     rsd_space = "RealSpace" if n_iterations == 0 else "RedshiftSpace"
 
-    scipy_solver = FFTSolverCPU(delta, mesh, los=los, f=0.8, bias=2.0, RSDspace=rsd_space)
+    scipy_solver = FFTSolverCPU(delta, mesh, los=los, beta=0.4, RSDspace=rsd_space)
     psi_scipy = scipy_solver.displacement
 
     psi_pyfftw = _pyfftw_cpu.displacement_inplace(
-        delta, mesh, los, f=0.8, bias=2.0, beta=scipy_solver.beta, n_iterations=n_iterations
+        delta, mesh, los, beta=scipy_solver.beta, n_iterations=n_iterations
     )
     np.testing.assert_allclose(psi_pyfftw, psi_scipy, rtol=1e-4, atol=1e-5)
 
@@ -89,11 +89,11 @@ def test_displacement_inplace_matches_scipy_radial():
     los = LocalLOS(boxcentre=mesh.boxcentre, min_corner=mesh.min_corner,
                    boxsize=mesh.boxsize, nmesh=mesh.nmesh)
 
-    scipy_solver = FFTSolverCPU(delta, mesh, los=los, f=0.8, bias=2.0, RSDspace="RedshiftSpace")
+    scipy_solver = FFTSolverCPU(delta, mesh, los=los, beta=0.4, RSDspace="RedshiftSpace")
     psi_scipy = scipy_solver.displacement
 
     psi_pyfftw = _pyfftw_cpu.displacement_inplace(
-        delta, mesh, los, f=0.8, bias=2.0, beta=scipy_solver.beta, n_iterations=3
+        delta, mesh, los, beta=scipy_solver.beta, n_iterations=3
     )
     np.testing.assert_allclose(psi_pyfftw, psi_scipy, rtol=1e-4, atol=1e-4)
 
@@ -107,7 +107,7 @@ def test_displacement_inplace_is_dtype_neutral(dtype):
     delta -= delta.mean()
 
     psi = _pyfftw_cpu.displacement_inplace(
-        delta, mesh, FixedAxisLOS(0), f=0.8, bias=2.0, beta=0.4, n_iterations=3
+        delta, mesh, FixedAxisLOS(0), beta=0.4, n_iterations=3
     )
     assert psi.dtype == np.dtype(dtype)
     assert np.isfinite(psi).all()
@@ -120,11 +120,11 @@ def test_fftsolver_cpu_dispatches_to_pyfftw(monkeypatch, basic_setup):
     mesh, delta = basic_setup
     los = FixedAxisLOS(2)
 
-    scipy_solver = FFTSolverCPU(delta, mesh, los=los, f=0.8, bias=2.0, RSDspace="RedshiftSpace")
+    scipy_solver = FFTSolverCPU(delta, mesh, los=los, beta=0.4, RSDspace="RedshiftSpace")
     psi_scipy = scipy_solver.displacement
 
     monkeypatch.setenv("BAORECON_FFT", "pyfftw")
-    pyfftw_solver = FFTSolverCPU(delta, mesh, los=los, f=0.8, bias=2.0, RSDspace="RedshiftSpace")
+    pyfftw_solver = FFTSolverCPU(delta, mesh, los=los, beta=0.4, RSDspace="RedshiftSpace")
     psi_pyfftw = pyfftw_solver.displacement
 
     np.testing.assert_allclose(psi_pyfftw, psi_scipy, rtol=1e-4, atol=1e-5)
