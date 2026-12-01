@@ -120,8 +120,9 @@ class _RawMultigrid:
             ))
         while np.all(dims % 2 == 0) and np.all(dims // 2 >= MIN_COARSE):
             dims = dims // 2
-            self.levels.append(_RawMultigrid.GridLevel(dims, boxsize=self.boxsize, boxcenter=self.boxcenter, 
-                                                       temp_pool=self._global_temp_pool))
+            # Coarse levels in the run's dtype too
+            self.levels.append(_RawMultigrid.GridLevel(dims, boxsize=self.boxsize, boxcenter=self.boxcenter,
+                                                       dtype=self._dtype, temp_pool=self._global_temp_pool))
 
         self.num_levels = len(self.levels)
         # mcgs requires even levels (8-color on a periodic grid). If the bottom
