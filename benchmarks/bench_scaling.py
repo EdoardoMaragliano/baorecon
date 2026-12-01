@@ -96,6 +96,7 @@ def worker(spec):
             data_pos=data_pos, random_pos=random_pos, nmesh=nmesh, boxsize=bc.BOXSIZE,
             boxcentre=boxcentre, padding=0.0, MAS="CIC", dtype=np.float32, pbc=True,
             smoothing_radius=R_SMOOTH, device=device,
+            bias=BIAS,   # delta_on_mesh is the matter field delta_g / b
         )
         delta = dm.compute_delta()
         mesh = dm.mesh
@@ -105,7 +106,7 @@ def worker(spec):
         return rows
 
     def solve():
-        solver = SolverCls(delta, mesh, los=FixedAxisLOS(2), f=F_GROWTH, bias=BIAS,
+        solver = SolverCls(delta, mesh, los=FixedAxisLOS(2), beta=F_GROWTH / BIAS,
                            RSDspace="RedshiftSpace")
         return solver.displacement
 

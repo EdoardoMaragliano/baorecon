@@ -136,7 +136,10 @@ extent and rounded up to a multigrid-friendly size.
 ### Solver layer
 
 If you already have `delta_on_mesh`, you can use the solvers directly. The
-line-of-sight is an injected strategy:
+solvers never see the bias: `delta_on_mesh` must be the **matter** overdensity
+(the galaxy field already divided by the bias, `delta_g / b`, as
+`DensityManager(..., bias=b)` builds it), and the RSD strength enters only
+through `beta = f / b`. The line-of-sight is an injected strategy:
 
 ```python
 from baorecon.mesh.mesh import Mesh
@@ -147,11 +150,11 @@ from baorecon.solvers.multigrid import MultigridSolver
 mesh = Mesh(nmesh=256, boxsize=1000.0, boxcentre=np.array([500.0, 500.0, 500.0]))
 los = FixedAxisLOS(2)   # plane-parallel along z; or LocalLOS(...) for radial
 
-fft_solver = FFTSolverCPU(delta_on_mesh, mesh, los=los, bias=1.5, RSDspace="RealSpace")
+fft_solver = FFTSolverCPU(delta_on_mesh, mesh, los=los, beta=0.8 / 1.5, RSDspace="RedshiftSpace")
 potential = fft_solver.potential
 displacement = fft_solver.displacement
 
-mg_solver = MultigridSolver(delta_on_mesh, mesh, los=los, bias=1.5, RSDspace="RealSpace")
+mg_solver = MultigridSolver(delta_on_mesh, mesh, los=los, beta=0.0, RSDspace="RealSpace")
 potential_mg = mg_solver.potential
 displacement_mg = mg_solver.displacement
 ```
