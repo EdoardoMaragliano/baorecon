@@ -7,6 +7,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `BAOReconstructor` takes `beta`, the RSD parameter handed to the solver,
+  independent of `f` and `bias` and defaulting to `f / bias` (read back through
+  the read-only `beta` property; `print_info` says whether it was given). The
+  three numbers now have one role each: `bias` is the amplitude of the observed
+  field and only normalises the density, `beta` drives the solver, and `f` --
+  the true growth rate -- enters only the line-of-sight term of the shift. This
+  is what a sample with purity `P` (unclustered interlopers) needs: divide by
+  `b * P`, solve with `f / b`, shift with the true `f`, which the old two-number
+  interface could not express. baorecon itself knows nothing about purity.
+  Unlike `pyrecon`'s `set_cosmo(beta=...)`, `beta` does not override `f`. It is
+  a keyword at the end of the signature, so positional calls are unaffected; a
+  negative or non-finite value is a `ValueError`, and a value given in real
+  space is ignored with a warning. `reconstruct_positions` forwards it, both
+  pipelines read `reconstruction.beta` (absent means the default), and the INI
+  front-end accepts `beta` in `[Recon]`.
+- `DensityManager` takes `bias` (default 1.0) and returns `delta_obs / bias`.
+  The bias multiplies the scratch random-density denominator just before the
+  existing division, so there is no extra pass over the grid and no allocation;
+  a missing or non-positive bias is a `ValueError`.
+
+### Changed
+- The solvers never see `f` or the bias. `PoissonSolver`, `FFTSolverCPU`,
+  `FFTSolverGPU`, `MultigridSolver` and `_pyfftw_cpu.displacement_inplace` take
+  `beta` instead of `f, bias`, and expect `delta_on_mesh` to be already divided
+  by the bias. The FFT solvers' Burden correction uses `-beta` where it used
+  `-f` against a `1 / (bias k^2)` kernel, `build_inv_k2` loses its `bias`
+  argument, and the multigrid no longer divides the potential by the bias after
+  the solve (the in-place division described under 0.9.0 is gone with it).
+  Shifted positions agree with 0.9.0 to rounding: on the CPU to 1 ulp for the
+  FFT solvers and a few ulp for the multigrid, on the GPU within run-to-run
+  noise, for radial and fixed lines of sight in real and redshift space.
+- `BAOReconstructor.delta_on_mesh`, and therefore the `grid_density` product
+  the pipelines save, is `delta_obs / bias` rather than `delta_obs`.
+
+### Fixed
+- The multigrid built its coarse levels without a `dtype`, so they fell back to
+  float32: a float64 run computed the whole coarse-grid correction in float32
+  while the fine level and the shared scratch were float64. Rescaling the source
+  changed the float64 potential by ~2e-9 relative; it is now ~1e-15, like the
+  FFT solver. float32 runs are unchanged.
+
 ## [0.9.0] - 2026-11-10
 
 ### Added
