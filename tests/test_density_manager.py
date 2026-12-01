@@ -48,7 +48,11 @@ def test_density_manager_bias_gives_matter_field(device):
               smoothing_radius=15.0)
     delta_g = _to_host(DensityManager(data, rand, **kw).delta_on_mesh)
     delta_m = _to_host(DensityManager(data, rand, bias=2.0, **kw).delta_on_mesh)
-    np.testing.assert_allclose(delta_m, delta_g / 2.0, rtol=1e-6, atol=1e-7)
+    # The two managers paint separately; on the GPU the atomic-add painting is
+    # not deterministic, so the two grids differ by run-to-run noise (measured
+    # up to ~6e-7 of max|delta| at float32), not by the division alone.
+    np.testing.assert_allclose(delta_m, delta_g / 2.0, rtol=1e-6,
+                               atol=1e-5 * np.abs(delta_g).max())
 
 
 @pytest.mark.parametrize("bias", [0.0, -1.0, None])
