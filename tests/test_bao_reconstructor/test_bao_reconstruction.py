@@ -146,7 +146,8 @@ def test_bao_reconstructor_comparison_vs_pyrecon(los, rsd_space):
     py_recon.set_density_contrast(smoothing_radius=sm_rad)
     delta_pyrecon = np.asarray(py_recon.mesh_delta)
 
-    correlation = np.corrcoef(delta_zelda.flatten(), (bias * delta_pyrecon).flatten())[0, 1]
+    # Both are divided by the bias.
+    correlation = np.corrcoef(delta_zelda.flatten(), delta_pyrecon.flatten())[0, 1]
     assert correlation > 0.95, f"Delta fields correlation too low: {correlation}"
 
 

@@ -150,6 +150,16 @@ def test_align_cone_is_read_from_the_parfile(tmp_path, catalogs):
     assert CatalogConfig.from_ini(flipped).reconstruction["align_cone"] is True
 
 
+def test_beta_is_read_from_the_parfile(tmp_path, catalogs):
+    """beta is optional: absent (commented out in the shipped parfile) it stays
+    out of the dict, so BAOReconstructor falls back to f / bias."""
+    assert "beta" not in CatalogConfig.from_ini(
+        _write_parfile(tmp_path, catalogs)).reconstruction
+
+    given = _write_parfile(tmp_path, catalogs, **{"# beta = 0.5": "beta = 0.5"})
+    assert CatalogConfig.from_ini(given).reconstruction["beta"] == 0.5
+
+
 def test_empty_means_null_absent_means_default(tmp_path, catalogs):
     """`key =` is null; a missing key is left out so the pipeline default wins."""
     config = CatalogConfig.from_ini(_write_parfile(tmp_path, catalogs))

@@ -84,11 +84,26 @@ else:
 
 
 class FFTSolverGPU(PoissonSolver):
-    """FFT-based Poisson/Zel'dovich solver on the GPU (CuPy)."""
+    """FFT Poisson/Zel'dovich solver on the GPU (CuPy).
 
-    def __init__(self, delta_on_mesh, mesh, los=None, f=None, bias=1.0,
+    Parameters
+    ----------
+    delta_on_mesh : numpy or cupy array
+        Overdensity already divided by the bias.
+    mesh : Mesh
+    los : FixedAxisLOS or LocalLOS, optional
+        Required for the RSD iterations.
+    beta : float, optional
+        RSD parameter; None means 0.
+    RSDspace : {"RealSpace", "RedshiftSpace"}
+    n_iterations : int
+        Burden iterations in redshift space.
+    pbc : bool
+    """
+
+    def __init__(self, delta_on_mesh, mesh, los=None, beta=None,
                  RSDspace="RealSpace", n_iterations=3, pbc=False) -> None:
-        super().__init__(delta_on_mesh, mesh, f=f, bias=bias, RSDspace=RSDspace, pbc=pbc)
+        super().__init__(delta_on_mesh, mesh, beta=beta, RSDspace=RSDspace, pbc=pbc)
         self.los = los
         self.n_iterations = n_iterations
         self.backend = get_fft_backend("gpu")
@@ -128,7 +143,7 @@ class FFTSolverGPU(PoissonSolver):
     def _compute_displacement_iterative_potential(self, n_iterations=3) -> None:
         """Iterative Zel'dovich (Burden) reconstruction of the displacement, on the GPU.
 
-        Each iteration solves the potential ``phi = delta / (bias k^2)``, takes
+        Each iteration solves the potential ``phi = delta / k^2``, takes
         its gradient, projects the gradient onto the line of sight, and uses the
         divergence of that parallel field to correct the density. On convergence
         the displacement is ``psi = grad(phi)``. Everything stays device-resident.
@@ -146,7 +161,7 @@ class FFTSolverGPU(PoissonSolver):
         k_comps = (kx, ky, kz)
         k_bcast = (kx[:, None, None], ky[None, :, None], kz[None, None, :])
 
-        inv_k2_bias = build_inv_k2(k_comps, bias=self.bias)
+        inv_k2 = build_inv_k2(k_comps)
 
         # The line of sight sets the geometry of the projection:
         #  * FixedAxisLOS (plane-parallel): n_hat is a fixed Cartesian axis, so the
@@ -197,7 +212,7 @@ class FFTSolverGPU(PoissonSolver):
 
             if axis is not None:
                 # Gradient of the potential along the LOS axis: grad_a = d_a phi.
-                xp.multiply(delta_k, inv_k2_bias, out=temp_k_comp)
+                xp.multiply(delta_k, inv_k2, out=temp_k_comp)
                 del delta_k
                 temp_k_comp *= ka
                 temp_k_comp *= -self._complex_j
@@ -215,7 +230,7 @@ class FFTSolverGPU(PoissonSolver):
                 # delta_k comes straight out of an rfftn (above, or at the end of
                 # the previous iteration) and nothing else references it, so scale
                 # the potential *in place* rather than into a second complex grid.
-                delta_k *= inv_k2_bias
+                delta_k *= inv_k2
                 delta_k *= -self._complex_j
                 for i in range(3):
                     xp.multiply(delta_k, k_bcast[i], out=temp_k_comp)
@@ -245,9 +260,9 @@ class FFTSolverGPU(PoissonSolver):
                     _parallel_component, k_comps, _rfftn, _irfftn, xp)
                 del proj_scratch
 
-            # Burden update: reconstructed density = delta - f * div(parallel)
+            # Burden update: reconstructed density = delta - beta * div(parallel)
             # (with the RSD factor 1/(1+beta) on the first iteration).
-            correction *= - self.f
+            correction *= - self.beta
             if iteration == 0:
                 correction /= (1 + self.beta)
             xp.add(delta_dev, correction, out=correction)
@@ -259,12 +274,12 @@ class FFTSolverGPU(PoissonSolver):
         if n_iterations > 0 and radial:
             del s
 
-        # Converged density -> displacement psi = grad(phi), phi = delta/(bias k^2),
+        # Converged density -> displacement psi = grad(phi), phi = delta / k^2,
         # built and kept on the device (the potential is recomputed from psi on demand).
         displacement_dev = xp.empty(delta_dev.shape + (3,), dtype=delta_dev.dtype)
         for i in range(3):
             xp.multiply(k_bcast[i], delta_k, out=temp_k_comp)
-            temp_k_comp *= inv_k2_bias
+            temp_k_comp *= inv_k2
             temp_k_comp *= self._complex_j
             displacement_dev[..., i] = self.fft.irfftn(temp_k_comp, s=delta_dev.shape)
 

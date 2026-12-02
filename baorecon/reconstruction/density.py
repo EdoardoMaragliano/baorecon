@@ -1,8 +1,8 @@
 """Overdensity field management.
 
 :class:`DensityManager` paints the data/random catalogues onto a mesh and
-builds the overdensity field ``delta``. It is solver-agnostic and centralizes
-box/position/weight formatting.
+builds the overdensity divided by the bias, ``delta_obs / bias``. It is
+solver-agnostic and centralizes box/position/weight formatting.
 """
 
 from typing import Optional
@@ -38,7 +38,7 @@ except ImportError:
 
 
 class DensityManager:
-    """Create and manage the overdensity field (delta) on data/random catalogues."""
+    """Create and manage the overdensity ``delta_obs / bias`` on data/random catalogues."""
 
     def __init__(
         self,
@@ -58,8 +58,11 @@ class DensityManager:
         threshold_randoms: float = 0.01,
         sm_mode: str = "wrap",
         cellsize: Optional[float] = None,
-        mas_parallel: bool = False
+        mas_parallel: bool = False,
+        bias: float = 1.0,
     ) -> None:
+        if bias is None or bias <= 0:
+            raise ValueError(f"bias must be positive, got {bias}")
         self._raw_data_pos = data_pos
         self._raw_random_pos = random_pos
         self._raw_data_weights = data_weights
@@ -78,6 +81,7 @@ class DensityManager:
         self.smoothing_radius = smoothing_radius
         self.device = device
         self.threshold_randoms = threshold_randoms
+        self.bias = float(bias)
         self.sm_mode = sm_mode
         self.mas_parallel = mas_parallel
 
@@ -198,6 +202,9 @@ class DensityManager:
         xp.multiply(random_rho, alpha, out=random_rho)
         xp.subtract(data_rho, random_rho, out=data_rho)
         xp.putmask(random_rho, th_mask, 1.0)
+        # Bias in the scratch denominator: delta_obs / bias with no extra pass.
+        if self.bias != 1.0:
+            random_rho *= self.bias
         xp.divide(data_rho, random_rho, out=data_rho)
         xp.putmask(data_rho, th_mask, 0.0)
 

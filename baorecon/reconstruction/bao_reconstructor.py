@@ -32,7 +32,18 @@ _AXIS_INDEX = {"x": 0, "y": 1, "z": 2}
 
 
 class BAOReconstructor:
-    """Unified BAO reconstruction orchestrator (FFT or multigrid solver)."""
+    """Unified BAO reconstruction orchestrator (FFT or multigrid solver).
+
+    Parameters
+    ----------
+    f : float
+        Growth rate; used only in the line-of-sight term of the shift.
+    bias : float
+        Amplitude of the observed field; the density is divided by it
+        (``b * P`` for a sample of purity ``P``).
+    beta : float, optional
+        RSD parameter of the solver. Default ``f / bias``. Does not override ``f``.
+    """
 
     def __init__(
         self,
@@ -61,6 +72,7 @@ class BAOReconstructor:
         device: str = "cpu",
         cellsize: Optional[float] = None,
         mas_parallel: bool = False,
+        beta: Optional[float] = None,
         **kwargs,
     ) -> None:
         # Nothing below reads **kwargs, so anything landing there would be
@@ -92,6 +104,10 @@ class BAOReconstructor:
             raise ValueError("bias must be provided!")
         if f is None:
             raise ValueError("growth rate f must be provided!")
+        if beta is not None:
+            beta = float(beta)
+            if not np.isfinite(beta) or beta < 0:
+                raise ValueError(f"beta must be a finite non-negative number, got {beta}")
 
         # Cast the (often float64) input catalogues to the working precision
         # (float32 by default). This is the single biggest memory saving: the
@@ -121,7 +137,8 @@ class BAOReconstructor:
             device=device,
             threshold_randoms=threshold_randoms,
             cellsize=cellsize,
-            mas_parallel=mas_parallel
+            mas_parallel=mas_parallel,
+            bias=bias,
         )
 
         # Read back the resolved geometry (nmesh/boxsize may be derived from cellsize).
@@ -143,6 +160,10 @@ class BAOReconstructor:
         self._pbc = pbc
         self._f = f
         self._bias = bias
+        # None: f / bias, resolved by the `beta` property.
+        self._beta = beta
+        if beta is not None and self._RSDspace == "RealSpace":
+            logger.warning("beta=%s is ignored in RealSpace.", beta)
         self._threshold_randoms = threshold_randoms
         self._solver_type = solver_type
         # One bag for solver options, so a caller can reach them either through the
@@ -197,29 +218,32 @@ class BAOReconstructor:
     def solver(self):
         if self._solver is None:
             logger.debug(f"Initializing {self._solver_type.upper()} solver ({self._device})...")
+            # The solvers see only delta_obs / bias and beta.
+            delta = self.delta_on_mesh
+            beta = self.beta
+
             if self._solver_type == "ifft":
                 n_iter = self._solver_args.get("n_iterations", 3)
                 self._solver = self._solver_class(
-                    delta_on_mesh=self.delta_on_mesh,
+                    delta_on_mesh=delta,
                     mesh=self.mesh,
                     los=self._los_strategy,
-                    f=self._f,
-                    bias=self._bias,
+                    beta=beta,
                     RSDspace=self._RSDspace,
                     n_iterations=n_iter,
                     pbc=self._pbc,
                 )
-            else:  # multigrid 
-                delta_on_mesh = self.delta_on_mesh
-                if CUPY_AVAILABLE and isinstance(delta_on_mesh, cp.ndarray):
-                    delta_on_mesh = cp.asnumpy(delta_on_mesh)
+            else:  # multigrid
+                # CPU-only solver: a device grid is transferred to the host.
+                if CUPY_AVAILABLE and isinstance(delta, cp.ndarray):
+                    delta = cp.asnumpy(delta)
                 smoother = self._solver_args.get("smoother", "jacobi")
                 self._solver = self._solver_class(
-                    delta_on_mesh=delta_on_mesh,
+                    delta_on_mesh=delta,
                     mesh=self.mesh,
                     los=self._los_strategy,
-                    f=self._f if self._RSDspace == "RedshiftSpace" else 0.0,
-                    bias=self._bias,
+                    # The multigrid applies beta in any RSDspace.
+                    beta=beta if self._RSDspace == "RedshiftSpace" else 0.0,
                     RSDspace=self._RSDspace,
                     use_plane_parallel=self._los is not None,
                     smoother=smoother,
@@ -269,6 +293,11 @@ class BAOReconstructor:
         return self._bias
 
     @property
+    def beta(self):
+        """Solver RSD parameter: the given value or ``f / bias``."""
+        return self._f / self._bias if self._beta is None else self._beta
+
+    @property
     def dtype(self):
         return self._dtype
 
@@ -293,6 +322,8 @@ class BAOReconstructor:
         logger.info(f"RSD Space: {self._RSDspace}")
         logger.info(f"Growth rate f: {self._f}")
         logger.info(f"Bias: {self._bias}")
+        beta_src = "f/bias" if self._beta is None else "given"
+        logger.info(f"Beta (solver): {self.beta} ({beta_src})")
         logger.info(f"Data points: {len(self.data_pos)}")
         logger.info(f"Random points: {len(self.random_pos)}")
         logger.info(f"mas parallel is: {self.mas_parallel}")

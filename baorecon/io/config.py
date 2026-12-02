@@ -222,7 +222,7 @@ def _coordinate_input_from_ini(section, filepath: str) -> Optional[str]:
 #: that is the extension point.
 _RECON_KEYS = frozenset({
     "redshift", "RSDspace", "nmesh", "cellsize", "padding", "R_sm", "pbc",
-    "align_cone", "rectype", "f", "bias", "MAS", "threshold_randoms",
+    "align_cone", "rectype", "f", "bias", "beta", "MAS", "threshold_randoms",
     "solver_type", "n_iterations", "device", "dtype", "boxsize", "boxcentre",
     "los",
 })
@@ -519,6 +519,7 @@ class CatalogConfig:
         _put(reconstruction, recon_sec, "rectype", str)
         _put(reconstruction, recon_sec, "f", float)
         _put(reconstruction, recon_sec, "bias", float)
+        _put(reconstruction, recon_sec, "beta", float)
         _put(reconstruction, recon_sec, "MAS", str)
         _put(reconstruction, recon_sec, "threshold_randoms", float)
         _put(reconstruction, recon_sec, "solver_type", str)

@@ -87,6 +87,7 @@ def _worker_baorecon(n, nmesh, device, repeats):
             boxsize=bc.BOXSIZE, boxcentre=boxcentre, padding=0.0,
             MAS="CIC", dtype=np.float32, pbc=True,
             smoothing_radius=R_SMOOTH, device=device,
+            bias=BIAS,
         )
 
     rows = []
@@ -106,7 +107,7 @@ def _worker_baorecon(n, nmesh, device, repeats):
 
     # --- solve (fresh solver each repeat so the cache does not short-circuit it) ---
     def solve():
-        solver = SolverCls(delta, mesh, los=FixedAxisLOS(2), f=F_GROWTH, bias=BIAS,
+        solver = SolverCls(delta, mesh, los=FixedAxisLOS(2), beta=F_GROWTH / BIAS,
                            RSDspace="RedshiftSpace")
         return solver.displacement
 
@@ -116,7 +117,7 @@ def _worker_baorecon(n, nmesh, device, repeats):
         rows.append(m.as_row(backend, n, nmesh, "solve"))
 
     # --- readout ---
-    displacement = SolverCls(delta, mesh, los=FixedAxisLOS(2), f=F_GROWTH, bias=BIAS,
+    displacement = SolverCls(delta, mesh, los=FixedAxisLOS(2), beta=F_GROWTH / BIAS,
                              RSDspace="RedshiftSpace").displacement
 
     if device == "gpu":

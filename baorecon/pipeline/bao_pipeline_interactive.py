@@ -221,6 +221,7 @@ class ReconstructionPipelineInteractive:
             rectype=reconstruction_cfg.get("rectype", "rec-sym"),
             f=float(reconstruction_cfg.get("f", 0.88)),
             bias=float(reconstruction_cfg.get("bias", 1.0)),
+            beta=None if reconstruction_cfg.get("beta") is None else float(reconstruction_cfg["beta"]),
             MAS=reconstruction_cfg.get("MAS", "CIC"),
             dtype=self.dtype,
             threshold_randoms=float(reconstruction_cfg.get("threshold_randoms", 0.7)),
@@ -422,6 +423,11 @@ class ReconstructionPipelineInteractive:
         if self.config.output.get("save_metadata", True):
             metadata_path = output_folder / (base_name + "_metadata.txt")
             payload = asdict(self.config)
+            if self.reconstructor is not None:
+                # Resolved beta (the config holds it only if given).
+                given = self.config.reconstruction.get("beta") is not None
+                payload["beta"] = {"value": float(self.reconstructor.beta),
+                                   "source": "given" if given else "f/bias"}
             if self.cone_frame is not None:
                 # The saved grids live in the cone frame whatever happens, so
                 # without the matrix beside them they cannot be put back on the sky.

@@ -104,8 +104,9 @@ reconstruction:
   # being equivariant under rotation.
   align_cone: false
   rectype: "rec-sym"
-  f: 0.88
-  bias: 1.7
+  f: 0.88                 # growth rate (line-of-sight term of the shift)
+  bias: 1.7               # density is divided by it (b * P for purity P)
+  # beta: 0.5             # solver RSD parameter; default f / bias
   MAS: "CIC"
   threshold_randoms: 0.7
   solver_type: "ifft"     # or multigrid

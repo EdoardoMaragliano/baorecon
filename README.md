@@ -24,7 +24,7 @@ In contrast to many existing implementations, `baorecon` is designed to be **lig
 
 The current pipeline is organized in three modular layers:
 
-1. `DensityManager` prepares the input catalogs, infers or normalizes box parameters, applies mass assignment, and produces the mesh overdensity field.
+1. `DensityManager` prepares the input catalogs, infers or normalizes box parameters, applies mass assignment, and produces the mesh overdensity divided by the bias.
 2. A solver (`FFTSolverCPU`/`FFTSolverGPU`, or `MultigridSolver`) consumes the mesh field and exposes lazy `potential` and `displacement` properties.
 3. The high-level BAO orchestrator (`BAOReconstructor`, or the one-call `reconstruct_positions`) combines both steps and returns the reconstructed catalogs.
 
@@ -86,8 +86,9 @@ reconstructor = BAOReconstructor(
     R_sm=15.0,
     pbc=False,
     rectype="rec-sym",
-    f=0.78,
-    bias=1.5,
+    f=0.78,               # growth rate (line-of-sight term of the shift)
+    bias=1.5,             # the density is divided by it
+    # beta=0.52,          # solver RSD parameter; default f / bias
     MAS="CIC",
     solver_type="ifft",   # or "multigrid"
     device="cpu",         # or "gpu"
@@ -103,7 +104,7 @@ its own. Everything is lazy: a field is computed the first time you ask for it
 and cached afterwards.
 
 ```python
-# 1. Density: paint data and randoms on the mesh, smooth, build the overdensity
+# 1. Density: paint data and randoms, smooth, build the overdensity / bias
 delta = reconstructor.delta_on_mesh            # (nx, ny, nz)
 
 # 2. Solve for the displacement field on the mesh
@@ -135,8 +136,10 @@ extent and rounded up to a multigrid-friendly size.
 
 ### Solver layer
 
-If you already have `delta_on_mesh`, you can use the solvers directly. The
-line-of-sight is an injected strategy:
+If you already have `delta_on_mesh`, you can use the solvers directly. They take
+the overdensity already divided by the bias (as `DensityManager(..., bias=...)`
+builds it) and the RSD parameter `beta`. The line-of-sight is an injected
+strategy:
 
 ```python
 from baorecon.mesh.mesh import Mesh
@@ -147,11 +150,11 @@ from baorecon.solvers.multigrid import MultigridSolver
 mesh = Mesh(nmesh=256, boxsize=1000.0, boxcentre=np.array([500.0, 500.0, 500.0]))
 los = FixedAxisLOS(2)   # plane-parallel along z; or LocalLOS(...) for radial
 
-fft_solver = FFTSolverCPU(delta_on_mesh, mesh, los=los, bias=1.5, RSDspace="RealSpace")
+fft_solver = FFTSolverCPU(delta_on_mesh, mesh, los=los, beta=0.8 / 1.5, RSDspace="RedshiftSpace")
 potential = fft_solver.potential
 displacement = fft_solver.displacement
 
-mg_solver = MultigridSolver(delta_on_mesh, mesh, los=los, bias=1.5, RSDspace="RealSpace")
+mg_solver = MultigridSolver(delta_on_mesh, mesh, los=los, beta=0.0, RSDspace="RealSpace")
 potential_mg = mg_solver.potential
 displacement_mg = mg_solver.displacement
 ```

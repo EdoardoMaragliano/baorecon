@@ -27,11 +27,26 @@ from baorecon.utils.loggers import setup_logger
 logger = setup_logger(__name__)
 
 class FFTSolverCPU(PoissonSolver):
-    """FFT-based Poisson/Zel'dovich solver on the CPU."""
+    """FFT Poisson/Zel'dovich solver on the CPU (scipy, or pyfftw with BAORECON_FFT=pyfftw).
 
-    def __init__(self, delta_on_mesh, mesh, los=None, f=None, bias=1.0,
+    Parameters
+    ----------
+    delta_on_mesh : numpy array
+        Overdensity already divided by the bias.
+    mesh : Mesh
+    los : FixedAxisLOS or LocalLOS, optional
+        Required for the RSD iterations.
+    beta : float, optional
+        RSD parameter; None means 0.
+    RSDspace : {"RealSpace", "RedshiftSpace"}
+    n_iterations : int
+        Burden iterations in redshift space.
+    pbc : bool
+    """
+
+    def __init__(self, delta_on_mesh, mesh, los=None, beta=None,
                  RSDspace="RealSpace", n_iterations=3, pbc=False) -> None:
-        super().__init__(delta_on_mesh, mesh, f=f, bias=bias, RSDspace=RSDspace, pbc=pbc)
+        super().__init__(delta_on_mesh, mesh, beta=beta, RSDspace=RSDspace, pbc=pbc)
         self.los = los
         self.n_iterations = n_iterations
         self._complex_j = np.complex64(1j)
@@ -70,7 +85,7 @@ class FFTSolverCPU(PoissonSolver):
     def _compute_displacement_iterative_potential(self, n_iterations=3) -> None:
         """Iterative Zel'dovich (Burden) reconstruction of the displacement.
 
-        Each iteration solves the potential ``phi = delta / (bias k^2)``, takes
+        Each iteration solves the potential ``phi = delta / k^2``, takes
         its gradient, projects the gradient onto the line of sight, and uses the
         divergence of that parallel field to correct the density. On convergence
         the displacement is ``psi = grad(phi)``.
@@ -84,7 +99,7 @@ class FFTSolverCPU(PoissonSolver):
                 logger.info("Using in-place pyfftw CPU FFT backend")
                 self._displacement = _ip.displacement_inplace(
                     self.delta_on_mesh, self.mesh, self.los,
-                    self.f, self.bias, self.beta, n_iterations,
+                    self.beta, n_iterations,
                 )
                 return
 
@@ -94,7 +109,7 @@ class FFTSolverCPU(PoissonSolver):
         k_comps = (kx, ky, kz)
         k_bcast = (kx[:, None, None], ky[None, :, None], kz[None, None, :])
 
-        inv_k2_bias = build_inv_k2(k_comps, bias=self.bias)
+        inv_k2 = build_inv_k2(k_comps)
 
         # The line of sight sets the geometry of the projection:
         #  * FixedAxisLOS (plane-parallel): n_hat is a fixed Cartesian axis, so the
@@ -134,7 +149,7 @@ class FFTSolverCPU(PoissonSolver):
 
             if axis is not None:
                 # Gradient of the potential along the LOS axis: grad_a = d_a phi.
-                np.multiply(delta_k, inv_k2_bias, out=tmp_k)
+                np.multiply(delta_k, inv_k2, out=tmp_k)
                 del delta_k
                 tmp_k *= ka
                 tmp_k *= -self._complex_j
@@ -148,7 +163,7 @@ class FFTSolverCPU(PoissonSolver):
             elif radial:
                 # Project the gradient onto the radial LOS: accumulate the parallel
                 # magnitude s = grad.n_hat one gradient component at a time.
-                scaled_k = delta_k * inv_k2_bias
+                scaled_k = delta_k * inv_k2
                 del delta_k
                 scaled_k *= -self._complex_j
                 for i in range(3):
@@ -171,9 +186,9 @@ class FFTSolverCPU(PoissonSolver):
                     _parallel_component, k_comps, _rfftn_scratch, _irfftn, np
                 )
 
-            # Burden update: reconstructed density = delta - f * div(parallel)
+            # Burden update: delta - beta * div(parallel)
             # (with the RSD factor 1/(1+beta) on the first iteration).
-            np.multiply(correction, -self.f, out=correction)
+            np.multiply(correction, -self.beta, out=correction)
             if iteration == 0:
                 np.divide(correction, (1 + self.beta), out=correction)
             np.add(correction, delta, out=correction)
@@ -183,10 +198,10 @@ class FFTSolverCPU(PoissonSolver):
         if radial and n_iterations > 0:
             del los_magnitude, proj_scratch
 
-        # Converged density -> displacement psi = grad(phi), phi = delta/(bias k^2).
+        # Converged density -> displacement psi = grad(phi), phi = delta / k^2.
         host_displacement = np.empty(delta.shape + (3,), dtype=delta.dtype)
         for i in range(3):
-            np.multiply(delta_k, inv_k2_bias, out=tmp_k)
+            np.multiply(delta_k, inv_k2, out=tmp_k)
             tmp_k *= k_bcast[i]
             tmp_k *= self._complex_j
             host_displacement[..., i] = sfft.irfftn(
