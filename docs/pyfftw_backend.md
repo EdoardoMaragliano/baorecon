@@ -301,7 +301,7 @@ Two independent memory savings combine:
    with the in-place transforms above to lower the radial-LOS peak further.
 
 For a fixed axis the projection reduces to a single component, so the iteration
-uses just the padded buffer plus `delta` and `1/(bias·k²)`.
+uses just the padded buffer plus `delta` and `1/k²`.
 
 The returned displacement is a contiguous `(N, N, N, 3)` array in the delta's
 working precision (float32 by default, float64 when the mesh is double precision)

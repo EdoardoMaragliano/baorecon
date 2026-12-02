@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-02
+
 ### Added
 - `BAOReconstructor` takes `beta`, the RSD parameter handed to the solver,
   independent of `f` and `bias` and defaulting to `f / bias` (read back through
@@ -14,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   three numbers now have one role each: `bias` is the amplitude of the observed
   field and only normalises the density, `beta` drives the solver, and `f` --
   the true growth rate -- enters only the line-of-sight term of the shift. This
-  is what a sample with purity `P` (unclustered interlopers) needs: divide by
+  is what a sample with purity `P` (uniform interlopers) needs: divide by
   `b * P`, solve with `f / b`, shift with the true `f`, which the old two-number
   interface could not express. baorecon itself knows nothing about purity.
   Unlike `pyrecon`'s `set_cosmo(beta=...)`, `beta` does not override `f`. It is
@@ -554,7 +556,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reused a previous pipeline allocation.
 - `resolve_format` now raises clear errors for an unknown format or extension.
 
-[Unreleased]: https://github.com/EdoardoMaragliano/baorecon/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/EdoardoMaragliano/baorecon/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/EdoardoMaragliano/baorecon/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/EdoardoMaragliano/baorecon/compare/v0.8.1...v0.9.0
 [0.8.1]: https://github.com/EdoardoMaragliano/baorecon/compare/v0.7.0...v0.8.1
 [0.7.0]: https://github.com/EdoardoMaragliano/baorecon/releases/tag/v0.7.0
