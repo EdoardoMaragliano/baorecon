@@ -28,11 +28,10 @@ def reconstruct_positions(
     data_pos, random_pos : ndarray, shape (N, 3)
         Cartesian positions of the data and random catalogues.
     f : float
-        True growth rate; used only in the line-of-sight term of the shift.
+        Growth rate; used only in the line-of-sight term of the shift.
     bias : float
-        Amplitude of the observed field (``delta_obs = bias * delta_m``); it only
-        normalises the density. For a sample contaminated by unclustered
-        interlopers (purity ``P``) this is the effective bias ``b * P``.
+        Amplitude of the observed field; the density is divided by it
+        (``b * P`` for a sample of purity ``P``).
     nmesh : int, optional
         Mesh size per axis. Default 256.
     smoothing : float, optional
@@ -50,11 +49,10 @@ def reconstruct_positions(
         given, the per-axis grid is derived from the catalogue extent and
         ``nmesh`` is ignored.
     beta : float, optional
-        RSD parameter used by the solver. Default ``f / bias``; pass ``f / b``
-        (true bias) for a contaminated sample. It does not override ``f``.
+        RSD parameter of the solver. Default ``f / bias``.
     **kwargs
         Forwarded to :class:`~baorecon.reconstruction.bao_reconstructor.BAOReconstructor`
-        as constructor arguments -- ``bias`` aside, that is where ``rectype``,
+        as constructor arguments -- that is where ``rectype``,
         ``RSDspace``, ``boxsize``, ``pbc`` and the rest go.
 
         ``n_iterations`` (iterations of the redshift-space iterative FFT solver,

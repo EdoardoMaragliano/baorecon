@@ -35,13 +35,12 @@ class PoissonSolver(ABC):
     Parameters
     ----------
     delta_on_mesh : array
-        Matter overdensity on the mesh, i.e. delta_g / b (already bias-corrected).
+        Overdensity already divided by the bias.
     beta : float or None
-        RSD parameter f/b; None is treated as 0 (no RSD correction).
+        RSD parameter; None means 0.
     """
 
     def __init__(self, delta_on_mesh, mesh, beta=None, RSDspace="RealSpace", pbc=False) -> None:
-        # delta_on_mesh must be the matter field (already divided by bias)
         self.delta_on_mesh = _as_array(delta_on_mesh)
         self.mesh = mesh
         # Whether the box is periodic: the read-out then wraps the coordinates

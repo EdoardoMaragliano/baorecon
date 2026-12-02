@@ -27,24 +27,21 @@ from baorecon.utils.loggers import setup_logger
 logger = setup_logger(__name__)
 
 class FFTSolverCPU(PoissonSolver):
-    """FFT-based Poisson/Zel'dovich solver on the CPU (scipy, or pyfftw with BAORECON_FFT=pyfftw).
+    """FFT Poisson/Zel'dovich solver on the CPU (scipy, or pyfftw with BAORECON_FFT=pyfftw).
 
     Parameters
     ----------
     delta_on_mesh : numpy array
-        Matter overdensity on the mesh (delta_g / b), see :class:`PoissonSolver`.
+        Overdensity already divided by the bias.
     mesh : Mesh
-        Mesh geometry (nmesh, boxsize, cell size).
     los : FixedAxisLOS or LocalLOS, optional
-        Line-of-sight strategy; required for the RSD iterations.
+        Required for the RSD iterations.
     beta : float, optional
-        RSD parameter f / b. None is treated as 0 (no RSD correction).
+        RSD parameter; None means 0.
     RSDspace : {"RealSpace", "RedshiftSpace"}
-        In real space no Burden iterations are run and beta is unused.
     n_iterations : int
-        Number of Burden iterations in redshift space.
+        Burden iterations in redshift space.
     pbc : bool
-        Whether the box is periodic.
     """
 
     def __init__(self, delta_on_mesh, mesh, los=None, beta=None,
@@ -88,7 +85,7 @@ class FFTSolverCPU(PoissonSolver):
     def _compute_displacement_iterative_potential(self, n_iterations=3) -> None:
         """Iterative Zel'dovich (Burden) reconstruction of the displacement.
 
-        Each iteration solves the potential ``phi = delta_matter / k^2``, takes
+        Each iteration solves the potential ``phi = delta / k^2``, takes
         its gradient, projects the gradient onto the line of sight, and uses the
         divergence of that parallel field to correct the density. On convergence
         the displacement is ``psi = grad(phi)``.
@@ -189,7 +186,7 @@ class FFTSolverCPU(PoissonSolver):
                     _parallel_component, k_comps, _rfftn_scratch, _irfftn, np
                 )
 
-            # Burden update: reconstructed density = delta_matter - beta * div(parallel)
+            # Burden update: delta - beta * div(parallel)
             # (with the RSD factor 1/(1+beta) on the first iteration).
             np.multiply(correction, -self.beta, out=correction)
             if iteration == 0:
@@ -201,7 +198,7 @@ class FFTSolverCPU(PoissonSolver):
         if radial and n_iterations > 0:
             del los_magnitude, proj_scratch
 
-        # Converged density -> displacement psi = grad(phi), phi = delta_matter / k^2.
+        # Converged density -> displacement psi = grad(phi), phi = delta / k^2.
         host_displacement = np.empty(delta.shape + (3,), dtype=delta.dtype)
         for i in range(3):
             np.multiply(delta_k, inv_k2, out=tmp_k)

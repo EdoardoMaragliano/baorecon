@@ -1,8 +1,7 @@
 """Overdensity field management.
 
 :class:`DensityManager` paints the data/random catalogues onto a mesh and
-builds the matter overdensity field ``delta = delta_g / b`` (the tracer field
-divided by the linear bias), which is what the solvers take. It is
+builds the overdensity divided by the bias, ``delta_obs / bias``. It is
 solver-agnostic and centralizes box/position/weight formatting.
 """
 
@@ -39,12 +38,7 @@ except ImportError:
 
 
 class DensityManager:
-    """Create and manage the matter overdensity field on data/random catalogues.
-
-    ``delta_on_mesh`` is ``delta_g / bias``. The bias is folded into the
-    denominator of the overdensity, so no extra pass over the grid is made;
-    with the default ``bias=1.0`` it is the tracer field itself.
-    """
+    """Create and manage the overdensity ``delta_obs / bias`` on data/random catalogues."""
 
     def __init__(
         self,
@@ -208,9 +202,7 @@ class DensityManager:
         xp.multiply(random_rho, alpha, out=random_rho)
         xp.subtract(data_rho, random_rho, out=data_rho)
         xp.putmask(random_rho, th_mask, 1.0)
-        # Fold the bias into the (scratch) denominator: the division below then
-        # yields delta_g / b directly, with no extra pass over the delta grid.
-        # The threshold mask is already fixed, so the scaling does not affect it.
+        # Bias in the scratch denominator: delta_obs / bias with no extra pass.
         if self.bias != 1.0:
             random_rho *= self.bias
         xp.divide(data_rho, random_rho, out=data_rho)

@@ -84,24 +84,21 @@ else:
 
 
 class FFTSolverGPU(PoissonSolver):
-    """FFT-based Poisson/Zel'dovich solver on the GPU (CuPy).
+    """FFT Poisson/Zel'dovich solver on the GPU (CuPy).
 
     Parameters
     ----------
-    delta_on_mesh : array (numpy or cupy)
-        Matter overdensity on the mesh (delta_g / b), see :class:`PoissonSolver`.
+    delta_on_mesh : numpy or cupy array
+        Overdensity already divided by the bias.
     mesh : Mesh
-        Mesh geometry (nmesh, boxsize, cell size).
     los : FixedAxisLOS or LocalLOS, optional
-        Line-of-sight strategy; required for the RSD iterations.
+        Required for the RSD iterations.
     beta : float, optional
-        RSD parameter f / b. None is treated as 0 (no RSD correction).
+        RSD parameter; None means 0.
     RSDspace : {"RealSpace", "RedshiftSpace"}
-        In real space no Burden iterations are run and beta is unused.
     n_iterations : int
-        Number of Burden iterations in redshift space.
+        Burden iterations in redshift space.
     pbc : bool
-        Whether the box is periodic.
     """
 
     def __init__(self, delta_on_mesh, mesh, los=None, beta=None,
@@ -146,7 +143,7 @@ class FFTSolverGPU(PoissonSolver):
     def _compute_displacement_iterative_potential(self, n_iterations=3) -> None:
         """Iterative Zel'dovich (Burden) reconstruction of the displacement, on the GPU.
 
-        Each iteration solves the potential ``phi = delta_matter / k^2``, takes
+        Each iteration solves the potential ``phi = delta / k^2``, takes
         its gradient, projects the gradient onto the line of sight, and uses the
         divergence of that parallel field to correct the density. On convergence
         the displacement is ``psi = grad(phi)``. Everything stays device-resident.
@@ -277,7 +274,7 @@ class FFTSolverGPU(PoissonSolver):
         if n_iterations > 0 and radial:
             del s
 
-        # Converged density -> displacement psi = grad(phi), phi = delta_matter / k^2,
+        # Converged density -> displacement psi = grad(phi), phi = delta / k^2,
         # built and kept on the device (the potential is recomputed from psi on demand).
         displacement_dev = xp.empty(delta_dev.shape + (3,), dtype=delta_dev.dtype)
         for i in range(3):

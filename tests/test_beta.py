@@ -1,9 +1,6 @@
-"""BAOReconstructor's independent ``beta``: the solver's RSD parameter.
+"""BAOReconstructor's ``beta``: solver RSD parameter, independent of f and bias.
 
-``bias`` only normalises the density (delta_obs / bias), ``beta`` (default
-f / bias) goes to the solver, and ``f`` only enters the line-of-sight term of the
-shift. For a sample with purity P (unclustered interlopers) the consistent
-choice is bias = b * P, beta = f / b, with the true f in the shift.
+Sample of purity P: bias = b * P, beta = f / b, true f in the shift.
 """
 
 import numpy as np
@@ -73,7 +70,7 @@ def test_explicit_default_beta_is_bitwise_identical(catalogue, solver, los):
 
 
 # ----------------------------------------------------------------------------
-# b. Contaminated sample: old (fP, bP) vs consistent (f, bP, beta=f/b)
+# b. Purity P: (f P, b P) vs (f, b P, beta = f / b)
 # ----------------------------------------------------------------------------
 def contamination_deviations(catalogue, solver, los, rectype="rec-sym"):
     """Return (max|Psi_A - Psi_B|, max deviation of x_A - x_B from the expected
@@ -99,10 +96,7 @@ def contamination_deviations(catalogue, solver, los, rectype="rec-sym"):
 @pytest.mark.parametrize("solver", SOLVERS)
 def test_contaminated_sample_shift_differs_only_by_the_los_term(catalogue, solver, los, rectype):
     dpsi, dev_data, dev_rand = contamination_deviations(catalogue, solver, los, rectype)
-    # float64 run: the two solves see the same density and the same beta up to
-    # the rounding of fP/(bP) vs f/b, so everything agrees to ~1e-12 Mpc/h on
-    # coordinates of ~1e3 Mpc/h. The tolerance leaves ample room above that and
-    # is still ~1e8 times smaller than the f(1-P) Psi term being tested.
+    # float64: same density and beta, so agreement to ~1e-12 Mpc/h.
     assert dpsi < 1e-9
     assert dev_data < 1e-9
     assert dev_rand < 1e-9

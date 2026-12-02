@@ -34,24 +34,15 @@ _AXIS_INDEX = {"x": 0, "y": 1, "z": 2}
 class BAOReconstructor:
     """Unified BAO reconstruction orchestrator (FFT or multigrid solver).
 
-    The growth rate, the bias and beta play three independent roles:
-
     Parameters
     ----------
     f : float
-        True growth rate. Used only in the line-of-sight (RSD) term of the
-        shift applied to the positions.
+        Growth rate; used only in the line-of-sight term of the shift.
     bias : float
-        Amplitude of the observed field, ``delta_obs = bias * delta_m``. It only
-        normalises the density: the solver receives ``delta_obs / bias``. For a
-        sample contaminated by unclustered interlopers (purity ``P``) this is
-        the effective bias ``b * P``.
+        Amplitude of the observed field; the density is divided by it
+        (``b * P`` for a sample of purity ``P``).
     beta : float, optional
-        RSD parameter used by the solver. Defaults to ``f / bias``. Pass it
-        explicitly when it differs from that ratio, e.g. ``f / b`` (the true
-        bias) for a contaminated sample. Unlike ``pyrecon``'s
-        ``set_cosmo(beta=...)``, it does *not* override ``f``. Ignored in real
-        space.
+        RSD parameter of the solver. Default ``f / bias``. Does not override ``f``.
     """
 
     def __init__(
@@ -147,7 +138,7 @@ class BAOReconstructor:
             threshold_randoms=threshold_randoms,
             cellsize=cellsize,
             mas_parallel=mas_parallel,
-            bias=bias,   # delta_on_mesh is the matter field delta_g / b
+            bias=bias,
         )
 
         # Read back the resolved geometry (nmesh/boxsize may be derived from cellsize).
@@ -169,8 +160,7 @@ class BAOReconstructor:
         self._pbc = pbc
         self._f = f
         self._bias = bias
-        # None means "default to f / bias", resolved on access by the `beta`
-        # property (so it follows f and bias rather than freezing their ratio).
+        # None: f / bias, resolved by the `beta` property.
         self._beta = beta
         if beta is not None and self._RSDspace == "RealSpace":
             logger.warning("beta=%s is ignored in RealSpace.", beta)
@@ -228,9 +218,7 @@ class BAOReconstructor:
     def solver(self):
         if self._solver is None:
             logger.debug(f"Initializing {self._solver_type.upper()} solver ({self._device})...")
-            # The solvers take the matter field delta_obs / bias (built that way by
-            # the density manager) and beta (f / bias unless given); neither f nor
-            # the bias reaches them.
+            # The solvers see only delta_obs / bias and beta.
             delta = self.delta_on_mesh
             beta = self.beta
 
@@ -254,7 +242,7 @@ class BAOReconstructor:
                     delta_on_mesh=delta,
                     mesh=self.mesh,
                     los=self._los_strategy,
-                    # The multigrid operator applies beta whatever RSDspace is.
+                    # The multigrid applies beta in any RSDspace.
                     beta=beta if self._RSDspace == "RedshiftSpace" else 0.0,
                     RSDspace=self._RSDspace,
                     use_plane_parallel=self._los is not None,
@@ -306,7 +294,7 @@ class BAOReconstructor:
 
     @property
     def beta(self):
-        """RSD parameter passed to the solver: the given value, or ``f / bias``."""
+        """Solver RSD parameter: the given value or ``f / bias``."""
         return self._f / self._bias if self._beta is None else self._beta
 
     @property

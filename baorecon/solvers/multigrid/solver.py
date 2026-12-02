@@ -120,7 +120,6 @@ class _RawMultigrid:
             ))
         while np.all(dims % 2 == 0) and np.all(dims // 2 >= MIN_COARSE):
             dims = dims // 2
-            # Coarse levels in the run's dtype too
             self.levels.append(_RawMultigrid.GridLevel(dims, boxsize=self.boxsize, boxcenter=self.boxcenter,
                                                        dtype=self._dtype, temp_pool=self._global_temp_pool))
 
@@ -240,31 +239,28 @@ class MultigridSolver(PoissonSolver):
     Parameters
     ----------
     delta_on_mesh : numpy array
-        Matter overdensity on the mesh (delta_g / b), see :class:`PoissonSolver`.
+        Overdensity already divided by the bias.
     mesh : Mesh
-        Mesh geometry (nmesh, boxsize, box centre).
     beta : float
-        RSD parameter f / b; required (pass 0.0 in real space).
+        RSD parameter (0 in real space).
     los : FixedAxisLOS or array of shape (3,), optional
         Fixed line of sight; required with ``use_plane_parallel=True``.
     RSDspace : {"RealSpace", "RedshiftSpace"}
     use_plane_parallel : bool
-        Fixed LOS if True, otherwise radial (local) LOS from the observer at the origin.
+        Fixed line of sight if True, radial otherwise.
     dtype : numpy dtype
-        Working precision of the multigrid hierarchy.
+        Working precision of the whole hierarchy.
     smoother : {"jacobi", "mcgs"}
-        Relaxation scheme.
     pbc : bool
-        Whether the box is periodic.
     **kwargs
-        ``v_cycles``, ``n_smooth``, ``damping`` for the FMG solve.
+        ``v_cycles``, ``n_smooth``, ``damping``.
     """
 
     def __init__(self, delta_on_mesh, mesh, beta: float, los=None, 
                  RSDspace: str ="RedshiftSpace", use_plane_parallel=False, dtype = np.float32, smoother="jacobi",
                  pbc=False, **kwargs) -> None:
         if beta is None:
-            raise ValueError("beta = f/b must be provided!")
+            raise ValueError("beta must be provided!")
         
         super().__init__(delta_on_mesh, mesh, beta=beta, RSDspace=RSDspace, pbc=pbc)
         self.los = los

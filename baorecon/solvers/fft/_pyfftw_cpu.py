@@ -187,8 +187,7 @@ def displacement_inplace(delta, mesh, los, beta, n_iterations):
     ``(N,N,N,3)`` array in the delta's working precision (the layout the
     interpolation kernels require).
 
-    ``delta`` is the matter overdensity (delta_g / b) and ``beta = f / b``;
-    the bias itself never enters here.
+    ``delta`` is already divided by the bias; ``beta`` is the RSD parameter.
     """
     # Stay type-neutral: follow the delta's floating precision instead of pinning
     # the whole path (buffers, wavevectors, outputs) to float32.
@@ -250,7 +249,7 @@ def displacement_inplace(delta, mesh, los, beta, n_iterations):
             complex_view[...] = divergence_accum
             fft.backward()          # real_view = correction
 
-        # Burden update: reconstructed density = delta_matter - beta * div(parallel).
+        # Burden update: delta - beta * div(parallel).
         real_view *= -beta
         if iteration == 0:
             real_view /= (1 + beta)

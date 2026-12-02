@@ -87,7 +87,7 @@ def _worker_baorecon(n, nmesh, device, repeats):
             boxsize=bc.BOXSIZE, boxcentre=boxcentre, padding=0.0,
             MAS="CIC", dtype=np.float32, pbc=True,
             smoothing_radius=R_SMOOTH, device=device,
-            bias=BIAS,   # delta_on_mesh is the matter field delta_g / b
+            bias=BIAS,
         )
 
     rows = []
