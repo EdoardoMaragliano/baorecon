@@ -484,6 +484,11 @@ class ReconstructionPipeline:
         if self.config.output.get("save_metadata", True):
             metadata_path = output_folder / (base_name + "_metadata.txt")
             payload = asdict(self.config)
+            if self.reconstructor is not None:
+                # Resolved beta (the config holds it only if given).
+                given = self.config.reconstruction.get("beta") is not None
+                payload["beta"] = {"value": float(self.reconstructor.beta),
+                                   "source": "given" if given else "f/bias"}
             if self.cone_frame is not None:
                 # The saved grids live in the cone frame whatever happens, so
                 # without the matrix beside them they cannot be put back on the sky.
