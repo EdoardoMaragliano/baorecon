@@ -1,5 +1,5 @@
 # BAO reconstruction pipeline -- YAML config.
-# examples/bao_pipeline_parfile.ini is the same run in the 2PCF/Euclid INI format.
+# examples/bao_pipeline_parfile.ini is the same run in the INI parameter-file format.
 #   python examples/run_bao_pipeline.py bao_pipeline_example.yaml
 
 ########################################

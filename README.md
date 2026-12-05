@@ -96,8 +96,8 @@ For survey-style workflows with FITS or Parquet catalogs, use the config-driven
 pipeline in `baorecon/pipeline`. It loads data and random catalogs, converts
 RA/DEC/redshift to Cartesian coordinates, optionally aligns the survey cone with
 the `z` axis, runs `BAOReconstructor`, converts back, and saves the results to a
-tokenized output folder. The config is YAML or a 2PCF/Euclid-style INI parameter
-file, picked from the extension.
+tokenized output folder. The config is YAML or an INI parameter file, picked from the
+extension.
 
 ```bash
 python examples/run_bao_pipeline.py examples/bao_pipeline_example.yaml

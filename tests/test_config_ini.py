@@ -1,4 +1,4 @@
-"""Tests for the INI (2PCF/Euclid-style) configuration front-end.
+"""Tests for the INI configuration front-end.
 
 The central guarantee is the round-trip in
 :func:`test_ini_and_yaml_produce_equivalent_config`: the shipped parfile and the
@@ -81,8 +81,8 @@ def test_shipped_parfile_loads(tmp_path, catalogs):
     assert config.data_hdu == 1
 
 
-def test_cosmology_is_translated_from_2pcf_names(tmp_path, catalogs):
-    """H0 is a product, not a rename, and the inert 2PCF keys are dropped."""
+def test_cosmology_is_translated_from_parfile_names(tmp_path, catalogs):
+    """H0 is a product, not a rename, and the inert cosmology keys are dropped."""
     config = CatalogConfig.from_ini(_write_parfile(tmp_path, catalogs))
 
     # Hubble * hubble = 100.0 * 0.6711
@@ -254,7 +254,7 @@ def test_zero_radiation_with_positive_tcmb_is_rejected(tmp_path, catalogs):
 
 
 def test_radiation_within_tolerance_is_accepted(tmp_path, catalogs):
-    """The 2PCF DR1 value: another N_eff/h convention, same cosmology to ~1e-6."""
+    """Another N_eff/h convention, same cosmology to ~1e-6."""
     path = _write_parfile(tmp_path, catalogs,
                           **{"om_radiation = 9.2819e-05": "om_radiation = 9.259e-05"})
     assert CatalogConfig.from_ini(path).cosmology["Tcmb0"] == pytest.approx(2.7255)
@@ -328,7 +328,7 @@ def test_foreign_keys_in_their_own_section_are_ignored(tmp_path, catalogs):
     """...and that is where they go: unknown sections are the extension point."""
     text = Path(_write_parfile(tmp_path, catalogs)).read_text()
     path = tmp_path / "scoped.ini"
-    path.write_text(text + "\n[Recon.Euclid]\nnside_mask = 1024\nopt_nmesh = false\n")
+    path.write_text(text + "\n[Recon.Downstream]\nnside_mask = 1024\nopt_nmesh = false\n")
 
     config = CatalogConfig.from_ini(str(path))
     assert "nside_mask" not in config.reconstruction
@@ -356,9 +356,9 @@ def test_missing_section_is_rejected(tmp_path, catalogs):
 
 
 # ==========================================
-# COORDINATE SYSTEM (Euclid spelling)
+# COORDINATE SYSTEM (parfile spelling)
 # ==========================================
-def test_coordinates_uses_the_euclid_vocabulary(tmp_path, catalogs):
+def test_coordinates_uses_the_parfile_vocabulary(tmp_path, catalogs):
     """The parfile speaks PSEUDO_EQUATORIAL/CARTESIAN; the internal names differ."""
     config = CatalogConfig.from_ini(_write_parfile(tmp_path, catalogs))
     assert config.coordinate_system["input"] == "ra_dec_z"
@@ -377,7 +377,7 @@ def test_coordinates_value_is_case_insensitive(tmp_path, catalogs):
 
 
 def test_internal_names_are_not_accepted_in_the_parfile(tmp_path, catalogs):
-    """baorecon's own spelling must not leak into the Euclid-facing file."""
+    """baorecon's own spelling must not leak into the parfile."""
     path = _write_parfile(
         tmp_path, catalogs,
         **{"coordinates = PSEUDO_EQUATORIAL": "coordinates = ra_dec_z"})
@@ -405,13 +405,13 @@ def test_coordinates_may_be_omitted(tmp_path, catalogs):
 
 
 # ==========================================
-# TOLERANCE OF A REAL 2PCF PARFILE
+# TOLERANCE OF ANOTHER CODE'S PARFILE
 # ==========================================
-def test_unknown_2pcf_sections_and_keys_are_ignored(tmp_path, catalogs):
-    """A file carrying the 2PCF's own blocks must still load.
+def test_unknown_foreign_sections_and_keys_are_ignored(tmp_path, catalogs):
+    """A file carrying another code's own blocks must still load.
 
-    The two codes keep separate parameter files in the same format, and the
-    [Catalog.*] and [Cosmology] blocks are copied between them. The 2PCF's
+    Companion codes keep separate parameter files in the same format, and the
+    [Catalog.*] and [Cosmology] blocks are copied between them. The other
     versions carry density, mask, name and more, so a copied block has to load
     as it stands rather than needing the other code's keys stripped out first.
     """
@@ -427,12 +427,12 @@ def test_unknown_2pcf_sections_and_keys_are_ignored(tmp_path, catalogs):
         "\n[Path]\n"
         "\n[Catalog.Reconstructed]\n"
         "filename = /nonexistent/rec_random.fits\n"
-        "\n[2PCF]\n"
+        "\n[Correlation]\n"
         "statistics = AUTO_REC_2DPOL\n"
         "method = LINKED_LIST\n"
         "compute_DD = true\n"
     )
-    path = tmp_path / "full_2pcf.ini"
+    path = tmp_path / "full_foreign.ini"
     path.write_text(text)
 
     config = CatalogConfig.from_ini(str(path))
@@ -444,7 +444,7 @@ def test_unknown_2pcf_sections_and_keys_are_ignored(tmp_path, catalogs):
 # COSMOLOGY BEYOND THE COMOVING DISTANCE
 # ==========================================
 def test_cosmology_extra_reports_what_create_cosmology_cannot_take(tmp_path, catalogs):
-    """The inert 2PCF keys are validated and then reported, not dropped."""
+    """The inert cosmology keys are validated and then reported, not dropped."""
     config = CatalogConfig.from_ini(_write_parfile(tmp_path, catalogs))
 
     # `cosmology` stays exactly the create_cosmology call payload: it is
@@ -459,8 +459,8 @@ def test_cosmology_extra_reports_what_create_cosmology_cannot_take(tmp_path, cat
     assert extra["w0"] == pytest.approx(-1.0)
 
 
-def test_cosmology_extra_picks_up_keys_the_2pcf_block_lacks(tmp_path, catalogs):
-    """`As` and `om_nu` have no 2PCF key; added to the block, they come through.
+def test_cosmology_extra_picks_up_keys_the_shared_block_lacks(tmp_path, catalogs):
+    """`As` and `om_nu` have no key in the shared block; added, they come through.
 
     A linear power spectrum needs both, and without them a code layered on top
     has to re-read the file for itself.
@@ -532,7 +532,7 @@ def test_ini_and_yaml_produce_equivalent_config(tmp_path, catalogs):
 
     # Column mapping. Compared through coordinates(), because the two examples
     # express the same thing differently on purpose: the parfile spells the
-    # random coordinate columns out (the 2PCF shape carries them per catalogue),
+    # random coordinate columns out (the parfile carries them per catalogue),
     # the YAML leaves the optional block out and inherits. The resolved names are
     # what anything downstream sees.
     assert from_ini.columns.coordinates(True) == from_yaml.columns.coordinates(True)
@@ -571,7 +571,7 @@ def test_ini_and_yaml_produce_equivalent_config(tmp_path, catalogs):
     for key in ("folder", "naming_pattern", "format", "save_metadata", "save"):
         assert from_ini.output[key] == from_yaml.output[key], key
 
-    # The background beyond the distance: the INI derives it from the 2PCF
+    # The background beyond the distance: the INI derives it from the parfile
     # spelling, the YAML states it directly, and the two must agree.
     assert set(from_ini.cosmology_extra) == set(from_yaml.cosmology_extra)
     for key, value in from_ini.cosmology_extra.items():

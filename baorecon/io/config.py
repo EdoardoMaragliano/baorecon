@@ -4,9 +4,10 @@ Two front-ends produce the same :class:`CatalogConfig`:
 
 * :meth:`CatalogConfig.from_yaml` -- the native format
   (``examples/bao_pipeline_example.yaml``).
-* :meth:`CatalogConfig.from_ini` -- a 2PCF/Euclid-style parameter file
-  (``examples/bao_pipeline_parfile.ini``), whose ``[Cosmology]`` block is the
-  2PCF one verbatim so a single block can serve both codes.
+* :meth:`CatalogConfig.from_ini` -- an INI parameter file
+  (``examples/bao_pipeline_parfile.ini``) in the layout shared with companion
+  codes, whose ``[Cosmology]`` block is kept verbatim so a single block can
+  serve all of them.
 
 :meth:`CatalogConfig.from_file` dispatches on the file extension. Everything
 downstream of ``CatalogConfig`` is unaware of which format was read.
@@ -128,7 +129,7 @@ _OM_VAC_ATOL = 1e-5
 def _validate_flat_lcdm(section, cosmology: Dict[str, Any]) -> None:
     """Reject a ``[Cosmology]`` block this code cannot actually represent.
 
-    The inert 2PCF keys are only inert because the reconstruction needs nothing
+    The inert cosmology keys are only inert because the reconstruction needs nothing
     but the comoving distance of a flat LCDM, which pins om_k and w_eos. A
     parfile that sets them elsewhere is not "extra detail we ignore" -- it is a
     different cosmology, and dropping it silently would produce wrong distances
@@ -178,8 +179,8 @@ def _validate_flat_lcdm(section, cosmology: Dict[str, Any]) -> None:
             )
 
 
-# 2PCF/Euclid spelling of the coordinate system, as written into the FITS
-# `COORD` header the LE3 parser reads, mapped to baorecon's internal names.
+# Parfile spelling of the coordinate system, as written into the FITS `COORD`
+# header, mapped to baorecon's internal names.
 # "Pseudo-equatorial" is this lineage's term for RA/DEC/redshift (cf. the old
 # Recon_challenge.GetData.pseudoequatorial_to_cartesian).
 _INI_COORDINATE_INPUTS = {
@@ -210,11 +211,11 @@ def _coordinate_input_from_ini(section, filepath: str) -> Optional[str]:
 
 #: Every key ``from_ini`` consumes from ``[Recon]``.
 #:
-#: That section is baorecon's alone -- the 2PCF parameter file has no
+#: That section is baorecon's alone -- no companion parameter file has a
 #: ``[Recon]`` -- so an unrecognised key in it is a mistake rather than a key
-#: carried over from elsewhere, and is rejected. The blocks the two files share
+#: carried over from elsewhere, and is rejected. The shared blocks
 #: (``[Catalog.*]``, ``[Cosmology]``) stay tolerant, because they are copied
-#: between the files and the 2PCF's versions carry keys baorecon does not read
+#: between files and other codes' versions carry keys baorecon does not read
 #: (``density``, ``mask``, ``name``, ``om_k``, ``N_eff`` ...).
 #:
 #: A downstream processing element with settings of its own therefore puts them
@@ -279,22 +280,22 @@ def _cosmology_extra_from_ini(section) -> Dict[str, Any]:
 
 
 def _cosmology_from_ini(section) -> Dict[str, Any]:
-    """Translate the shared 2PCF ``[Cosmology]`` block to create_cosmology kwargs.
+    """Translate the shared ``[Cosmology]`` block to create_cosmology kwargs.
 
-    The block keeps the 2PCF spelling verbatim, so nothing here matches the
+    The block keeps the parfile spelling verbatim, so nothing here matches the
     Python API by name, and ``H0`` is not stored at all: the parfile splits it
     into ``Hubble`` (100 by convention) and the dimensionless ``hubble``.
 
     Only the five parameters ``create_cosmology`` accepts are emitted -- it is
     called with ``**``, so any stray key would raise TypeError. The remaining
-    2PCF keys are validated by :func:`_validate_flat_lcdm` and then dropped.
+    keys are validated by :func:`_validate_flat_lcdm` and then dropped.
     """
     cosmology: Dict[str, Any] = {}
 
     hubble_h = _raw(section, "hubble")
     if hubble_h not in (_MISSING, None):
         hubble_100 = _raw(section, "Hubble")
-        # `Hubble` is 100.0 in every 2PCF parfile; tolerate its absence.
+        # `Hubble` is 100.0 by convention; tolerate its absence.
         scale = 100.0 if hubble_100 in (_MISSING, None) else float(hubble_100)
         cosmology["H0"] = scale * float(hubble_h)
 
@@ -421,20 +422,21 @@ class CatalogConfig:
 
     @classmethod
     def from_ini(cls, filepath: str) -> "CatalogConfig":
-        """Load configuration from a 2PCF/Euclid-style INI parameter file.
+        """Load configuration from an INI parameter file.
 
         See ``examples/bao_pipeline_parfile.ini`` for the layout.
 
-        Reconstruction and the 2PCF keep **separate** parameter files in the
-        same format, with ``[Catalog.*]`` and ``[Cosmology]`` largely in common.
-        Those blocks are meant to be copied across unchanged, and the 2PCF's
-        carry keys this code does not read -- ``density``, ``mask``, ``name``,
+        Reconstruction and its companion codes keep **separate** parameter
+        files in the same format, with ``[Catalog.*]`` and ``[Cosmology]``
+        largely in common. Those blocks are meant to be copied across
+        unchanged, and the other codes' versions carry keys this code does not
+        read -- ``density``, ``mask``, ``name``,
         ``om_k``, ``N_eff`` -- so unknown keys there are ignored rather than
         rejected, and a copied block needs no stripping. Unknown sections are
         ignored for the same reason.
 
         ``[Recon]`` is the exception: it is baorecon's own section, absent from
-        the 2PCF parfile, so a key nothing reads there is a typo rather than
+        every other parfile, so a key nothing reads there is a typo rather than
         another code's setting, and is rejected. A code layered on top puts its
         settings in a section of its own.
 
@@ -446,7 +448,7 @@ class CatalogConfig:
             is not flat LCDM.
         """
         parser = configparser.ConfigParser()
-        # Preserve key case: lower-casing would break both the 2PCF spellings
+        # Preserve key case: lower-casing would break both the shared spellings
         # (Hubble, Tcmb) and the pipeline's own (RSDspace, R_sm, MAS).
         parser.optionxform = str
         with open(filepath, "r", encoding="utf-8") as handle:
@@ -467,8 +469,8 @@ class CatalogConfig:
         output_sec = parser["Output"] if parser.has_section("Output") else {}
 
         # --- Columns -------------------------------------------------------
-        # The parfile carries the coordinate columns per catalogue (the
-        # 2PCF/Euclid shape) and so does the config: a catalogue pair that
+        # The parfile carries the coordinate columns per catalogue and so does
+        # the config: a catalogue pair that
         # spells them differently -- observed data against randoms written to
         # another convention -- is expressible. Omitting them from
         # [Catalog.Random] inherits the galaxy names, which is the common case.
@@ -499,7 +501,7 @@ class CatalogConfig:
         # --- Coordinate system ---------------------------------------------
         # Global for the run, so it is declared once in [Catalog.Galaxy].
         coordinate_system: Dict[str, Any] = {}
-        # `coordinates` is the 2PCF/Euclid spelling (PSEUDO_EQUATORIAL / CARTESIAN);
+        # `coordinates` is the parfile spelling (PSEUDO_EQUATORIAL / CARTESIAN);
         # it selects what coord1/coord2/coord3 actually hold.
         coord_input = _coordinate_input_from_ini(galaxy, filepath)
         if coord_input is not None:
