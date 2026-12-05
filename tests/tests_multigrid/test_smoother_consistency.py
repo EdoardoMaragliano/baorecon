@@ -12,11 +12,10 @@ things:
 * **anchor**: both agree with an independent analytic/FFT reference, so they are
   right, not just consistent with a shared bug.
 
-Everything runs through ``solve_fmg`` at the **production defaults**
-(``v_cycles=6, n_smooth=5, damping=0.4``, ``dtype=float32``) -- exactly what
-:class:`~baorecon.solvers.multigrid.solver.MultigridSolver._compute_potential_mesh`
-uses -- so the tests validate the configuration that actually ships, not an
-idealised over-converged one. Full Multigrid is efficient enough that both
+Unless stated otherwise, both smoothers run ``solve_fmg`` at the Jacobi
+production defaults (``v_cycles=6, n_smooth=5, damping=0.4``, ``dtype=float32``),
+so the tests validate a configuration that ships, not an idealised
+over-converged one; Group C also checks the lighter mcgs defaults. Full Multigrid is efficient enough that both
 smoothers already agree to ~1e-5 (relative) at 6 cycles; the one slow case is the
 **radial (local LOS) redshift-space** operator, whose wide-angle terms converge
 much more slowly, so its tolerance is looser. Multigrid is CPU-only, so there is
@@ -230,6 +229,54 @@ def test_public_potential_and_displacement_agree():
     dm = _public_solver(delta, mesh, "mcgs").displacement
     # displacement = -grad(phi): the DC constant drops out, so compare directly.
     assert rel_l2(dj, dm, demean=False) < 1e-2
+
+
+def _random_source(N, seed=0, sigma_cells=2.0):
+    """Mean-zero, Gaussian-smoothed white noise (all scales, unlike make_source)."""
+    w = np.random.default_rng(seed).standard_normal((N, N, N))
+    k = 2.0 * np.pi * np.fft.fftfreq(N)
+    kz = 2.0 * np.pi * np.fft.rfftfreq(N)
+    k2 = k[:, None, None] ** 2 + k[None, :, None] ** 2 + kz[None, None, :] ** 2
+    src = np.fft.irfftn(np.fft.rfftn(w) * np.exp(-0.5 * k2 * sigma_cells ** 2), s=w.shape)
+    return src - src.mean()
+
+
+@pytest.mark.parametrize("beta,ppl,boxcenter", [
+    pytest.param(0.0, True, BC_PP, id="realspace"),
+    pytest.param(0.4, True, BC_PP, id="redshift-planeparallel"),
+])
+def test_mcgs_defaults_reach_the_jacobi_residual(beta, ppl, boxcenter):
+    """Each smoother at its own default: mcgs is no less converged than Jacobi
+    (float64, so the residual is not precision-limited)."""
+    N = 64
+    mesh = Mesh(nmesh=N, boxsize=BOX, boxcentre=boxcenter)
+    delta = _random_source(N)
+    res = {}
+    for smoother in ("jacobi", "mcgs"):
+        phi = MultigridSolver(delta, mesh, beta=beta, los=FixedAxisLOS(2),
+                              RSDspace="RedshiftSpace", use_plane_parallel=ppl,
+                              dtype=np.float64, smoother=smoother).potential
+        res[smoother] = residual_rel_norm(phi, delta, BOX, boxcenter, beta, ppl)
+    assert res["mcgs"] <= res["jacobi"], res
+
+
+@pytest.mark.parametrize("smoother,kwargs,expected", [
+    ("jacobi", {}, (6, 5)),
+    ("mcgs", {}, (4, 3)),
+    ("mcgs", {"v_cycles": 2, "n_smooth": 7}, (2, 7)),
+])
+def test_fmg_defaults_per_smoother(monkeypatch, smoother, kwargs, expected):
+    seen = {}
+
+    def fake_solve_fmg(self, src, **kw):
+        seen.update(kw)
+        return np.zeros(src.shape)
+
+    monkeypatch.setattr(_RawMultigrid, "solve_fmg", fake_solve_fmg)
+    mesh = Mesh(nmesh=8, boxsize=BOX, boxcentre=BC_PP)
+    MultigridSolver(np.zeros((8, 8, 8), np.float32), mesh, beta=0.0, smoother=smoother,
+                    **kwargs).potential
+    assert (seen["v_cycles"], seen["n_smooth"]) == expected
 
 
 # ---------------------------------------------------------------------------

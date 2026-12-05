@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- `MultigridSolver` with `smoother="mcgs"` defaults to `v_cycles=4`,
+  `n_smooth=3` (Jacobi keeps 6 and 5). Calibrated at N=512 in float64: mcgs
+  reaches the Jacobi residual and displacement error in about half the time.
+  Both remain overridable through `solver_args`.
 - README trimmed to an overview: the step-by-step and standalone-solver usage
   now lives in `examples/bao_reconstructor_walkthrough.ipynb` (new section 9),
   the thread-control reference in `docs/threading.md`, and the documentation

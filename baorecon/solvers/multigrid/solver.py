@@ -253,8 +253,13 @@ class MultigridSolver(PoissonSolver):
     smoother : {"jacobi", "mcgs"}
     pbc : bool
     **kwargs
-        ``v_cycles``, ``n_smooth``, ``damping``.
+        ``v_cycles``, ``n_smooth``, ``damping``. Defaults: (6, 5, 0.4) for
+        ``jacobi``; (4, 3) for ``mcgs``, which matches the Jacobi residual in
+        about half the time.
     """
+
+    # Default (v_cycles, n_smooth) per smoother.
+    _FMG_DEFAULTS = {"jacobi": (6, 5), "mcgs": (4, 3)}
 
     def __init__(self, delta_on_mesh, mesh, beta: float, los=None, 
                  RSDspace: str ="RedshiftSpace", use_plane_parallel=False, dtype = np.float32, smoother="jacobi",
@@ -307,11 +312,12 @@ class MultigridSolver(PoissonSolver):
 
         current_los = self._set_los()
 
+        v_cycles, n_smooth = self._FMG_DEFAULTS[self._smoother]
         logger.debug("Calling RawMultigrid.solve_fmg()")
         potential = self._raw.solve_fmg(
             delta.reshape(tuple(int(n) for n in nmesh)), beta=self.beta, los=current_los,
-            v_cycles=self._kwargs.get("v_cycles", 6),
-            n_smooth=self._kwargs.get("n_smooth", 5),
+            v_cycles=self._kwargs.get("v_cycles", v_cycles),
+            n_smooth=self._kwargs.get("n_smooth", n_smooth),
             damping=self._kwargs.get("damping", 0.4),
         )
         self._raw = None

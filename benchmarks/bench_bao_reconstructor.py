@@ -30,8 +30,8 @@ from __future__ import annotations
 
 import os
 
-# Number of threads to dedicate to the process
-THREADS = "8"
+# Number of threads to dedicate to the process (override with BAORECON_BENCH_THREADS).
+THREADS = os.environ.get("BAORECON_BENCH_THREADS", "8")
 
 # 1. Numba threading
 #os.environ["NUMBA_THREADING_LAYER"] = "tbb"
@@ -207,6 +207,7 @@ def run(n_particles, nmeshes, repeats, solver, mas_parallel, smoother, fft,
     # Stamp the run-constant knobs into the CSV provenance header (they are
     # single-valued per invocation, so they live here + in the filename rather
     # than as per-row columns).
+    info["threads"] = THREADS
     info["solver"] = solver
     info["smoother"] = smoother
     info["fft_backend"] = fft
