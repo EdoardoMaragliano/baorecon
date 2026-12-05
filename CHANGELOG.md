@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- README trimmed to an overview: the step-by-step and standalone-solver usage
+  now lives in `examples/bao_reconstructor_walkthrough.ipynb` (new section 9),
+  the thread-control reference in `docs/threading.md`, and the documentation
+  map links every package README.
+- `examples/bao_pipeline_parfile.ini` and `bao_pipeline_example.yaml` drop the
+  design notes and history of earlier versions; keys and values are unchanged.
+  The YAML example no longer carries the inert `masking.apply_mask` block.
+
 ## [0.10.0] - 2026-12-02
 
 ### Added

@@ -1,4 +1,4 @@
-"""Run the end-to-end BAO reconstruction pipeline from a YAML config file."""
+"""Run the end-to-end BAO reconstruction pipeline from a YAML or INI config file."""
 
 from __future__ import annotations
 
@@ -8,10 +8,10 @@ from baorecon.pipeline import ReconstructionPipeline
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Run BAO reconstruction pipeline from YAML config.")
+    parser = argparse.ArgumentParser(description="Run the BAO reconstruction pipeline from a config file.")
     parser.add_argument(
         "config",
-        help="Path to YAML config file (see bao_pipeline_example.yaml)",
+        help="Path to the config file: YAML (see bao_pipeline_example.yaml) or INI (see bao_pipeline_parfile.ini)",
     )
     return parser.parse_args()
 

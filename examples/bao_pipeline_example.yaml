@@ -1,4 +1,6 @@
-# configuration file for BAOReconstruction pipeline
+# BAO reconstruction pipeline -- YAML config.
+# examples/bao_pipeline_parfile.ini is the same run in the 2PCF/Euclid INI format.
+#   python examples/run_bao_pipeline.py bao_pipeline_example.yaml
 
 ########################################
 ## Paths to the data and random catalogs
@@ -33,10 +35,9 @@ columns:
   ids:
     data: null
     random: null
-  # Columns propagated to the output catalog. When non-empty this ALSO drives
-  # column pruning on read: only these columns (plus the coordinate/weight/id
-  # columns above) are loaded from disk, which saves I/O and RAM on large
-  # catalogs. Leave empty to read every column (legacy behaviour).
+  # Columns propagated to the output catalog. When non-empty only these columns
+  # (plus the coordinate/weight/id columns above) are read from disk, which
+  # saves I/O and RAM on large catalogs. Leave empty to read every column.
   keep_cols:
     - "RA"
     - "DEC"
@@ -65,13 +66,10 @@ cosmology:
   Tcmb0: 2.7255
   name: "Planck18-like"
 
-# Background parameters beyond the five create_cosmology takes. Reconstruction
-# never reads them -- it asks the background only for a comoving distance -- so
-# this block is optional. It is here for codes layered on top that need more,
-# such as the linear power spectrum behind a growth rate. The INI front-end
-# fills it from the 2PCF [Cosmology] block, which carries these keys already.
-# Omega_r and Omega_L are what astropy derives from Tcmb0 and H0 (with its own
-# N_eff = 3.04) and integrates; Omega_r is not zero unless Tcmb0 is.
+# Optional. Background parameters the reconstruction never reads (it only needs
+# a comoving distance), reported in CatalogConfig.cosmology_extra for codes
+# layered on top. Omega_r and Omega_L are what astropy derives from Tcmb0 and
+# H0; Omega_r is not zero unless Tcmb0 is.
 cosmology_extra:
   Omega_r: 9.2819e-05
   Omega_L: 0.6824072
@@ -118,9 +116,6 @@ reconstruction:
   # "gpu" requires CuPy and a CUDA-enabled GPU, and is not supported by the
   # "multigrid" solver_type (it always runs on CPU regardless of this setting).
   device: "cpu"
-
-masking:
-  apply_mask: false
 
 #####################################
 ## Output folder for rec catalogs
