@@ -175,3 +175,5 @@ local_tests
 
 
 MULTI_GPU_MIGRATION_PLAN.md
+# Paper draft (kept out of the package repo)
+baorecon_draft/
