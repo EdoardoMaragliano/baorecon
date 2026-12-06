@@ -11,7 +11,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `MultigridSolver` with `smoother="mcgs"` defaults to `v_cycles=4`,
   `n_smooth=3` (Jacobi keeps 6 and 5). Calibrated at N=512 in float64: mcgs
   reaches the Jacobi residual and displacement error in about half the time.
-  Both remain overridable through `solver_args`.
+  Both remain overridable when constructing `MultigridSolver` directly.
+- `MultigridSolver` with `smoother="mcgs"` subtracts the mean of
+  `delta_on_mesh` before the solve, on a copy. The periodic operator cannot
+  represent a constant source, and multicolour Gauss-Seidel folds the
+  unsolvable part into the displacement by an amount that depends on the
+  sweep count: 0.10 Mpc/h on a 64^3 test field at the (4, 3) default versus
+  0.017 at (6, 5), against 0.0014 once the mean is removed. Jacobi is
+  unchanged: its constant diagonal turns the same component into a uniform
+  offset of the potential, which the gradient removes.
 - README trimmed to an overview: the step-by-step and standalone-solver usage
   now lives in `examples/bao_reconstructor_walkthrough.ipynb` (new section 9),
   the thread-control reference in `docs/threading.md`, and the documentation

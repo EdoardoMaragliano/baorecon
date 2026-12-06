@@ -256,6 +256,10 @@ class MultigridSolver(PoissonSolver):
         ``v_cycles``, ``n_smooth``, ``damping``. Defaults: (6, 5, 0.4) for
         ``jacobi``; (4, 3) for ``mcgs``, which matches the Jacobi residual in
         about half the time.
+
+    With ``smoother="mcgs"`` the mean of ``delta_on_mesh`` is subtracted
+    before the solve (on a copy), since the periodic operator cannot represent
+    it and the smoother would otherwise fold it into the displacement.
     """
 
     # Default (v_cycles, n_smooth) per smoother.
@@ -304,6 +308,16 @@ class MultigridSolver(PoissonSolver):
         box = np.asarray(self.mesh.boxsize, dtype=self._dtype)
         boxcenter = np.asarray(self.mesh.boxcentre, dtype=self._dtype)
         delta = self.delta_on_mesh
+        if self._smoother == "mcgs":
+            # Periodic stencils annihilate constants, so L v = f is solvable only
+            # when f has zero mean. The mean of the painted overdensity is not
+            # zero, and what multicolour Gauss-Seidel does with the unsolvable
+            # part depends on the sweep count and ends up in Psi (0.1 Mpc/h at
+            # the (4, 3) default on a 64^3 test field). Jacobi's constant
+            # diagonal turns it into a uniform offset of phi, which the gradient
+            # removes, so it is left alone. A copy: the caller's field is kept.
+            mean = np.mean(delta, dtype=np.float64)
+            delta = delta - delta.dtype.type(mean)
     
         if self._raw is None:
             logger.debug("Initializing internal RawMultigrid")

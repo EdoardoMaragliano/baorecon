@@ -279,6 +279,25 @@ def test_fmg_defaults_per_smoother(monkeypatch, smoother, kwargs, expected):
     assert (seen["v_cycles"], seen["n_smooth"]) == expected
 
 
+def test_mcgs_removes_the_mean_of_its_input():
+    """A constant added to the source must not reach the mcgs displacement:
+    the periodic operator cannot represent it, so the solver subtracts it,
+    leaving the caller's array untouched."""
+    N = 32
+    mesh = Mesh(nmesh=N, boxsize=BOX, boxcentre=BC_PP)
+    delta = _random_source(N).astype(np.float32)
+    shifted = (delta + np.float32(0.05)).copy()
+    before = shifted.copy()
+
+    def psi(src):
+        return np.asarray(MultigridSolver(src, mesh, beta=0.4, los=FixedAxisLOS(2),
+                                          RSDspace="RedshiftSpace", use_plane_parallel=True,
+                                          dtype=np.float32, smoother="mcgs").displacement)
+
+    np.testing.assert_allclose(psi(shifted), psi(delta), rtol=0, atol=1e-5)
+    np.testing.assert_array_equal(shifted, before)
+
+
 # ---------------------------------------------------------------------------
 # Group D -- end-to-end reconstruction (user-facing)
 # ---------------------------------------------------------------------------
