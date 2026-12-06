@@ -1,6 +1,6 @@
 """CPU FFT displacement solver (iFFT / Burden algorithm), optimized for CPU.
 
-Uses ``scipy.fft`` with multithreading (``workers=-1``) and in-place transforms
+Uses ``scipy.fft`` with multithreading (``workers=fft_workers()``) and in-place transforms
 (``overwrite_x=True``) on throwaway buffers. The original input ``delta`` is
 never modified. The line-of-sight projection is delegated to an injected
 :class:`~baorecon.mesh.los.LOSStrategy`.
@@ -20,7 +20,7 @@ from baorecon.solvers.fft._radial_stream import (
     project_grad_onto_los,
     reconstruct_parallel_vector,
 )
-from baorecon.utils.backend import use_pyfftw
+from baorecon.utils.backend import fft_workers, use_pyfftw
 from baorecon.utils.formatters import format_mas
 from baorecon.utils.loggers import setup_logger
 
@@ -122,11 +122,11 @@ class FFTSolverCPU(PoissonSolver):
         axis = getattr(self.los, "axis", None)
         radial = axis is None and getattr(self.los, "min_corner", None) is not None
 
-        _rfftn_scratch = lambda a: sfft.rfftn(a, workers=-1, overwrite_x=True)
-        _irfftn = lambda a, s: sfft.irfftn(a, s=s, workers=-1, overwrite_x=True)
+        _rfftn_scratch = lambda a: sfft.rfftn(a, workers=fft_workers(), overwrite_x=True)
+        _irfftn = lambda a, s: sfft.irfftn(a, s=s, workers=fft_workers(), overwrite_x=True)
 
         # Density contrast in Fourier space (kept intact: each iteration adds delta).
-        delta_k = sfft.rfftn(delta, workers=-1)
+        delta_k = sfft.rfftn(delta, workers=fft_workers())
         tmp_k = np.empty_like(delta_k)   # reused complex scratch
 
         if axis is not None:
@@ -153,12 +153,12 @@ class FFTSolverCPU(PoissonSolver):
                 del delta_k
                 tmp_k *= ka
                 tmp_k *= -self._complex_j
-                grad_a = sfft.irfftn(tmp_k, s=delta.shape, workers=-1, overwrite_x=True)
+                grad_a = sfft.irfftn(tmp_k, s=delta.shape, workers=fft_workers(), overwrite_x=True)
                 # Divergence of the parallel field (single axis): d_a grad_a.
-                corr_k = sfft.rfftn(grad_a, workers=-1, overwrite_x=True)
+                corr_k = sfft.rfftn(grad_a, workers=fft_workers(), overwrite_x=True)
                 corr_k *= ka
                 corr_k *= self._complex_j
-                correction = sfft.irfftn(corr_k, s=delta.shape, workers=-1, overwrite_x=True)
+                correction = sfft.irfftn(corr_k, s=delta.shape, workers=fft_workers(), overwrite_x=True)
                 
             elif radial:
                 # Project the gradient onto the radial LOS: accumulate the parallel
@@ -168,7 +168,7 @@ class FFTSolverCPU(PoissonSolver):
                 scaled_k *= -self._complex_j
                 for i in range(3):
                     np.multiply(scaled_k, k_bcast[i], out=tmp_k)
-                    grad_i = sfft.irfftn(tmp_k, s=delta.shape, workers=-1, overwrite_x=True)
+                    grad_i = sfft.irfftn(tmp_k, s=delta.shape, workers=fft_workers(), overwrite_x=True)
                     project_grad_onto_los(los_magnitude, grad_i, i,
                                           min_corner[0], min_corner[1], min_corner[2],
                                           cell_size[0], cell_size[1], cell_size[2], i == 0)
@@ -193,7 +193,7 @@ class FFTSolverCPU(PoissonSolver):
                 np.divide(correction, (1 + self.beta), out=correction)
             np.add(correction, delta, out=correction)
 
-            delta_k = sfft.rfftn(correction, workers=-1, overwrite_x=True)
+            delta_k = sfft.rfftn(correction, workers=fft_workers(), overwrite_x=True)
 
         if radial and n_iterations > 0:
             del los_magnitude, proj_scratch
@@ -205,7 +205,7 @@ class FFTSolverCPU(PoissonSolver):
             tmp_k *= k_bcast[i]
             tmp_k *= self._complex_j
             host_displacement[..., i] = sfft.irfftn(
-                tmp_k, s=delta.shape, workers=-1, overwrite_x=True
+                tmp_k, s=delta.shape, workers=fft_workers(), overwrite_x=True
             )
         logger.info(f"dtype psi is {host_displacement.dtype}")
         self._displacement = host_displacement
@@ -223,7 +223,7 @@ class FFTSolverCPU(PoissonSolver):
             # Potential from the displacement: phi_k = i k.psi_k / k^2.
             phi_k = None
             for i in range(3):
-                psi_k_comp = sfft.rfftn(self.displacement[..., i], workers=-1)
+                psi_k_comp = sfft.rfftn(self.displacement[..., i], workers=fft_workers())
                 psi_k_comp *= k_bcast[i]
                 psi_k_comp *= inv_k2
                 psi_k_comp *= self._complex_j
@@ -232,7 +232,7 @@ class FFTSolverCPU(PoissonSolver):
                 else:
                     phi_k += psi_k_comp
 
-            self._potential = sfft.irfftn(phi_k, s=self.delta_on_mesh.shape, workers=-1)
+            self._potential = sfft.irfftn(phi_k, s=self.delta_on_mesh.shape, workers=fft_workers())
             
     def read_displacement_at(self, positions, mas="CIC", survey_frame=False):
         """Interpolate the spectral displacement grid at ``positions`` (host ``(N, 3)``)."""

@@ -1,13 +1,15 @@
 """CPU field operations (numpy / scipy / numba).
 
 Pure kernels and CPU implementations: FFT divergence (scipy with
-``workers=-1``), finite-difference divergence and the JIT CIC/TSC vector
+``workers`` from ``BAORECON_FFT_THREADS``), finite-difference divergence and the JIT CIC/TSC vector
 interpolators. ``boxsize`` is always passed as a length-3 array so a cubic box
 given as a scalar and as ``[L, L, L]`` produce bit-identical results.
 """
 
 import numpy as np
 import scipy.fft as sfft
+
+from baorecon.utils.backend import fft_workers
 from numba import njit, prange
 
 from baorecon.utils.numba_flags import FASTMATH
@@ -42,13 +44,13 @@ def divergence_FFT(vector_field: np.ndarray, k_components) -> np.ndarray:
     div_k = np.zeros(k_shape, dtype=c_dtype)
     
     for i in range(3):
-        v_k_comp = sfft.rfftn(vector_field[..., i], axes=(0, 1, 2), workers=-1)
+        v_k_comp = sfft.rfftn(vector_field[..., i], axes=(0, 1, 2), workers=fft_workers())
         
         v_k_comp *= k_comps[i]
         v_k_comp *= np.complex64(1j)
         div_k += v_k_comp
         
-    return sfft.irfftn(div_k, s=grid_shape, axes=(0, 1, 2), workers=-1)
+    return sfft.irfftn(div_k, s=grid_shape, axes=(0, 1, 2), workers=fft_workers())
 
 
 def divergence_finite_diff(vector_field: np.ndarray, cell_size: float) -> np.ndarray:
