@@ -28,14 +28,23 @@ def _as_array(arr):
 
 
 class PoissonSolver(ABC):
-    """Base class producing a potential and a displacement field from delta."""
+    """Base class producing a potential and a displacement field from delta.
 
-    def __init__(self, delta_on_mesh, mesh, f=None, bias=1.0, RSDspace="RealSpace") -> None:
+    Parameters
+    ----------
+    delta_on_mesh : array
+        Overdensity already divided by the bias.
+    beta : float or None
+        RSD parameter; None means 0.
+    """
+
+    def __init__(self, delta_on_mesh, mesh, beta=None, RSDspace="RealSpace", pbc=False) -> None:
         self.delta_on_mesh = _as_array(delta_on_mesh)
         self.mesh = mesh
-        self.f = f
-        self.bias = bias
-        self.beta = (self.f / self.bias) if (self.f is not None and self.bias != 0) else 0.0
+        # Whether the box is periodic: the read-out then wraps the coordinates
+        # into [0, boxsize) and the stencil, as survey_to_box_frame + kernels did.
+        self._pbc = bool(pbc)
+        self.beta = float(beta) if (beta is not None) else 0.0
         self.RSDspace = RSDspace
 
         self._potential: Optional[np.ndarray] = None
@@ -64,6 +73,13 @@ class PoissonSolver(ABC):
         raise NotImplementedError
     
     @abstractmethod
-    def read_displacement_at(self, position: np.ndarray, mas:str = 'CIC'):
+    def read_displacement_at(self, positions: np.ndarray, mas: str = "CIC",
+                             survey_frame: bool = False) -> np.ndarray:
+        """Read the displacement Psi at ``positions``, returning a host ``(N, 3)`` array.
+
+        ``positions`` are in the box frame, or in the survey frame when
+        ``survey_frame`` is set: the solver then moves them to the box frame
+        inside the read-out kernel, without building a box-frame copy.
+        """
         raise NotImplementedError
     

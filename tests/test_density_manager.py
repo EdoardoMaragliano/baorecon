@@ -38,6 +38,28 @@ def test_density_manager_basic(device):
     assert np.isfinite(delta).all()
 
 
+@pytest.mark.parametrize("device", ["cpu", pytest.param("gpu", marks=gpu_test)])
+def test_density_manager_bias_gives_matter_field(device):
+    """delta_on_mesh with bias=b is the bias=1 tracer field divided by b."""
+    rng = np.random.default_rng(3)
+    data = rng.uniform(0.0, 100.0, size=(200, 3))
+    rand = rng.uniform(0.0, 100.0, size=(600, 3))
+    kw = dict(nmesh=16, boxsize=100.0, boxcentre=[50.0] * 3, device=device,
+              smoothing_radius=15.0)
+    delta_g = _to_host(DensityManager(data, rand, **kw).delta_on_mesh)
+    delta_m = _to_host(DensityManager(data, rand, bias=2.0, **kw).delta_on_mesh)
+    # GPU painting is not deterministic: allow run-to-run noise.
+    np.testing.assert_allclose(delta_m, delta_g / 2.0, rtol=1e-6,
+                               atol=1e-5 * np.abs(delta_g).max())
+
+
+@pytest.mark.parametrize("bias", [0.0, -1.0, None])
+def test_density_manager_rejects_non_positive_bias(bias):
+    data = np.random.rand(10, 3) * 100.0
+    with pytest.raises(ValueError):
+        DensityManager(data, data, nmesh=8, boxsize=100.0, bias=bias)
+
+
 def test_density_manager_infers_boxcentre_from_positions():
     # 1. Genera i random
     rand = np.random.uniform(0.0, 50.0, size=(100, 3)).astype(np.float32)

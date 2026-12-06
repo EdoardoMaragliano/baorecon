@@ -95,7 +95,7 @@ class TestRunMultiGpu:
         kwargs = dict(
             data_weights=data_w, random_weights=rand_w,
             RSDspace="RedshiftSpace", nmesh=NMESH, boxsize=BOXSIZE,
-            boxcentre=np.full(3, BOXSIZE / 2), los=None, R_sm=15.0, pbc=True,
+            boxcentre=np.full(3, BOXSIZE / 2), los=None, R_sm=15.0, pbc=True, padding=0.0,
             rectype="rec-sym", f=0.8, bias=1.5, MAS="CIC",
             solver_type="ifft", device="gpu",
         )

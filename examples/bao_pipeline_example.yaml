@@ -1,4 +1,6 @@
-# configuration file for BAOReconstruction pipeline
+# BAO reconstruction pipeline -- YAML config.
+# examples/bao_pipeline_parfile.ini is the same run in the INI parameter-file format.
+#   python examples/run_bao_pipeline.py bao_pipeline_example.yaml
 
 ########################################
 ## Paths to the data and random catalogs
@@ -20,16 +22,22 @@ columns:
     ra: "RA"
     dec: "DEC"
     redshift: "REDSHIFT"
+    # The randoms may spell their coordinates differently -- observed data
+    # against randoms written to another convention. Omit the block, or any key
+    # in it, to inherit the names above.
+    # random:
+    #   ra: "RIGHT_ASCENSION"
+    #   dec: "DECLINATION"
+    #   redshift: "SPE_Z"
   weights:
     data: "WEIGHT"
     random: "WEIGHT"
   ids:
     data: null
     random: null
-  # Columns propagated to the output catalog. When non-empty this ALSO drives
-  # column pruning on read: only these columns (plus the coordinate/weight/id
-  # columns above) are loaded from disk, which saves I/O and RAM on large
-  # catalogs. Leave empty to read every column (legacy behaviour).
+  # Columns propagated to the output catalog. When non-empty only these columns
+  # (plus the coordinate/weight/id columns above) are read from disk, which
+  # saves I/O and RAM on large catalogs. Leave empty to read every column.
   keep_cols:
     - "RA"
     - "DEC"
@@ -40,8 +48,11 @@ columns:
 ## Coordinate system and units
 ########################################
 coordinate_system:
+  # "ra_dec_z" (default): the columns above are observed sky coordinates and are
+  # converted through `cosmology` on the way in and back on the way out.
+  # "cartesian": they already are x/y/z -- no conversion either way, and
+  # ra_dec_unit / distance_unit are ignored. Output stays Cartesian.
   input: "ra_dec_z"
-  frame: "icrs"
   ra_dec_unit: "deg"
   distance_unit: "Mpc/h"
 
@@ -55,9 +66,23 @@ cosmology:
   Tcmb0: 2.7255
   name: "Planck18-like"
 
+# Optional. Background parameters the reconstruction never reads (it only needs
+# a comoving distance), reported in CatalogConfig.cosmology_extra for codes
+# layered on top. Omega_r and Omega_L are what astropy derives from Tcmb0 and
+# H0; Omega_r is not zero unless Tcmb0 is.
+cosmology_extra:
+  Omega_r: 9.2819e-05
+  Omega_L: 0.6824072
+  Omega_k: 0.0
+  ns: 0.96
+  sigma8: 0.83
+  w0: -1.0
+  N_eff: 3.03
+  h: 0.6711
+
 reconstruction:
   redshift: 0.55
-  RSDspace: "RealSpace"
+  RSDspace: "RedshiftSpace"
   nmesh: 256          # scalar (cubic) or [Nx, Ny, Nz] (anisotropic)
   # cellsize: 8.0     # alternative to nmesh/boxsize: derive a multigrid-friendly
                       # per-axis grid from a target cell size (mutually exclusive
@@ -67,10 +92,19 @@ reconstruction:
   padding: 100.0
   los: null
   R_sm: 15.0
-  pbc: true
+  # Mutually exclusive with a non-zero `padding` above: periodic BCs describe a
+  # cubic simulation box, not the padded survey geometry configured here.
+  pbc: false
+  # Rotate the catalogue so the survey's mean line of sight lies along z before
+  # solving, and rotate the reconstructed positions back afterwards. Leaves the
+  # cone centred on the axis, so its bounding box -- and therefore the mesh it
+  # needs -- is much smaller. A local line of sight (los: null) is unaffected,
+  # being equivariant under rotation.
+  align_cone: false
   rectype: "rec-sym"
-  f: 0.88
-  bias: 1.7
+  f: 0.88                 # growth rate (line-of-sight term of the shift)
+  bias: 1.7               # density is divided by it (b * P for purity P)
+  # beta: 0.5             # solver RSD parameter; default f / bias
   MAS: "CIC"
   threshold_randoms: 0.7
   solver_type: "ifft"     # or multigrid
@@ -83,9 +117,6 @@ reconstruction:
   # "multigrid" solver_type (it always runs on CPU regardless of this setting).
   device: "cpu"
 
-masking:
-  apply_mask: false
-
 #####################################
 ## Output folder for rec catalogs
 #####################################
@@ -95,11 +126,26 @@ output:
   # Output catalog format: "fits" (default) or "parquet".
   format: fits
   save_metadata: true
+  # FITS only. Build the output against an existing file's schema instead of
+  # writing the frame as it stands, inheriting its column order, TFORM, TUNIT,
+  # TDIM, non-structural header keywords, primary HDU and every other HDU.
+  # CHECKSUM/DATASUM describe the data, so they are recomputed, and only for a
+  # template that carried them.
+  #   none (default)  no template
+  #   input           each tracer against the catalogue it was read from
+  #   <path>          one explicit file, for both tracers
+  # template: input
+  # What to do when the output and the template disagree on the column set.
+  # false (default) appends what the template lacks and fills what the frame
+  # does not supply; true makes either an error -- for a product that has to
+  # stay substitutable for its input. Row counts are never constrained.
+  # template_strict: false
   # Control which artifacts to save. If omitted, defaults to ['catalogs'].
   # Multiple options can be active at the same time by uncommenting them.
   save:
     - catalogs              # (Default) Reconstructed FITS catalogs.
     # - tracer_displacements  # Adds S_X, S_Y, S_Z columns to the FITS catalogs.
+    # - grid_density          # Overdensity field (delta) on the grid (FITS image).
     # - grid_potential        # Scalar potential (phi) on the grid (FITS image).
     # - grid_displacement     # Displacement field (psi) on the grid (FITS image).
     # - reconstructor_object  # The full BAOReconstructor object (pickle file for debugging).

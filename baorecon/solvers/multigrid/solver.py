@@ -27,7 +27,7 @@ from baorecon.solvers.multigrid._kernels import (
     residual_jit,
     multicolor_gs_jit
 )
-from baorecon.utils.formatters import round_to_multigrid_friendly
+from baorecon.utils.formatters import format_mas, round_to_multigrid_friendly
 from baorecon.utils.loggers import setup_logger
 from baorecon.mesh.los import FixedAxisLOS
 
@@ -120,8 +120,8 @@ class _RawMultigrid:
             ))
         while np.all(dims % 2 == 0) and np.all(dims // 2 >= MIN_COARSE):
             dims = dims // 2
-            self.levels.append(_RawMultigrid.GridLevel(dims, boxsize=self.boxsize, boxcenter=self.boxcenter, 
-                                                       temp_pool=self._global_temp_pool))
+            self.levels.append(_RawMultigrid.GridLevel(dims, boxsize=self.boxsize, boxcenter=self.boxcenter,
+                                                       dtype=self._dtype, temp_pool=self._global_temp_pool))
 
         self.num_levels = len(self.levels)
         # mcgs requires even levels (8-color on a periodic grid). If the bottom
@@ -168,9 +168,7 @@ class _RawMultigrid:
 
     def _format_boxsize(self, boxsize):
         if isinstance(boxsize, (float, int)):
-            boxsize = np.float32(boxsize)
-            boxsize = np.array([boxsize, boxsize, boxsize], dtype=self._dtype)
-            return boxsize
+            return np.array([boxsize, boxsize, boxsize], dtype=self._dtype)
         elif isinstance(boxsize, np.ndarray):
             if boxsize.shape == (3,):
                 boxsize = boxsize.astype(self._dtype)
@@ -198,28 +196,11 @@ class _RawMultigrid:
         self._fmg_recursive(0, beta, los, v_cycles, n_smooth, damping)
         return fine.v.reshape(fine.shape)
 
-    def solve(self, input_density, beta=0.0, los=np.array([0., 0., 1.]),
-              n_cycles=15, n_smooth=5, damping=0.4):
-        fine = self.levels[0]
-        fine.f = input_density.ravel()
-        fine.v.fill(0.0)
-        logger.info(f"Starting V-Cycles (N={n_cycles}, Smooth={n_smooth}, Damp={damping})...")
-        for i in range(n_cycles):
-            self._v_cycle_recursive(0, beta, los, n_smooth, damping)
-            if i % 5 == 0:
-                residual_jit(fine.v, fine.f, fine.temp, fine.dims, fine.local_x, fine.offset_x,
-                             self.boxsize, self.boxcenter, beta, los, self.use_plane_parallel)
-                
-        return fine.v.reshape(fine.shape)
-
     def _v_cycle_recursive(self, lvl_idx, beta, los, n_smooth, damping):
         curr = self.levels[lvl_idx]
         is_bottom = (lvl_idx == self.num_levels - 1)
         sm = self._bottom_smoother if is_bottom else self.smoother
 
-        #for _ in range(n_smooth):
-        #    jacobi_jit(curr.v, curr.f, curr.temp, curr.dims, curr.local_x, curr.offset_x,
-        #               self.boxsize, self.boxcenter, beta, damping, los, self.use_plane_parallel)
         for _ in range(n_smooth):
             self._smooth(curr, beta, los, damping, sm)
 
@@ -253,15 +234,44 @@ class _RawMultigrid:
 
 
 class MultigridSolver(PoissonSolver):
-    """Multigrid Poisson/Zel'dovich solver (CPU-only); supports anisotropic grids."""
+    """Multigrid Poisson/Zel'dovich solver (CPU-only); supports anisotropic grids.
 
-    def __init__(self, delta_on_mesh, mesh, f: float, bias: float, los=None, 
-                 RSDspace: str ="RedshiftSpace", use_plane_parallel=False, dtype = np.float32, smoother="jacobi", **kwargs) -> None:
-        if f is None:
-            raise ValueError("growth rate f must be provided!")
-        if bias is None:
-            raise ValueError("bias must be provided!")
-        super().__init__(delta_on_mesh, mesh, f=f, bias=bias, RSDspace=RSDspace)
+    Parameters
+    ----------
+    delta_on_mesh : numpy array
+        Overdensity already divided by the bias.
+    mesh : Mesh
+    beta : float
+        RSD parameter (0 in real space).
+    los : FixedAxisLOS or array of shape (3,), optional
+        Fixed line of sight; required with ``use_plane_parallel=True``.
+    RSDspace : {"RealSpace", "RedshiftSpace"}
+    use_plane_parallel : bool
+        Fixed line of sight if True, radial otherwise.
+    dtype : numpy dtype
+        Working precision of the whole hierarchy.
+    smoother : {"jacobi", "mcgs"}
+    pbc : bool
+    **kwargs
+        ``v_cycles``, ``n_smooth``, ``damping``. Defaults: (6, 5, 0.4) for
+        ``jacobi``; (4, 3) for ``mcgs``, which matches the Jacobi residual in
+        about half the time.
+
+    With ``smoother="mcgs"`` the mean of ``delta_on_mesh`` is subtracted
+    before the solve (on a copy), since the periodic operator cannot represent
+    it and the smoother would otherwise fold it into the displacement.
+    """
+
+    # Default (v_cycles, n_smooth) per smoother.
+    _FMG_DEFAULTS = {"jacobi": (6, 5), "mcgs": (4, 3)}
+
+    def __init__(self, delta_on_mesh, mesh, beta: float, los=None, 
+                 RSDspace: str ="RedshiftSpace", use_plane_parallel=False, dtype = np.float32, smoother="jacobi",
+                 pbc=False, **kwargs) -> None:
+        if beta is None:
+            raise ValueError("beta must be provided!")
+        
+        super().__init__(delta_on_mesh, mesh, beta=beta, RSDspace=RSDspace, pbc=pbc)
         self.los = los
         self._use_plane_parallel = use_plane_parallel
         self._raw: Optional[_RawMultigrid] = None
@@ -298,6 +308,16 @@ class MultigridSolver(PoissonSolver):
         box = np.asarray(self.mesh.boxsize, dtype=self._dtype)
         boxcenter = np.asarray(self.mesh.boxcentre, dtype=self._dtype)
         delta = self.delta_on_mesh
+        if self._smoother == "mcgs":
+            # Periodic stencils annihilate constants, so L v = f is solvable only
+            # when f has zero mean. The mean of the painted overdensity is not
+            # zero, and what multicolour Gauss-Seidel does with the unsolvable
+            # part depends on the sweep count and ends up in Psi (0.1 Mpc/h at
+            # the (4, 3) default on a 64^3 test field). Jacobi's constant
+            # diagonal turns it into a uniform offset of phi, which the gradient
+            # removes, so it is left alone. A copy: the caller's field is kept.
+            mean = np.mean(delta, dtype=np.float64)
+            delta = delta - delta.dtype.type(mean)
     
         if self._raw is None:
             logger.debug("Initializing internal RawMultigrid")
@@ -306,15 +326,16 @@ class MultigridSolver(PoissonSolver):
 
         current_los = self._set_los()
 
+        v_cycles, n_smooth = self._FMG_DEFAULTS[self._smoother]
         logger.debug("Calling RawMultigrid.solve_fmg()")
         potential = self._raw.solve_fmg(
-            delta.reshape(tuple(int(n) for n in nmesh)), beta=self.f / self.bias, los=current_los,
-            v_cycles=self._kwargs.get("v_cycles", 6),
-            n_smooth=self._kwargs.get("n_smooth", 5),
+            delta.reshape(tuple(int(n) for n in nmesh)), beta=self.beta, los=current_los,
+            v_cycles=self._kwargs.get("v_cycles", v_cycles),
+            n_smooth=self._kwargs.get("n_smooth", n_smooth),
             damping=self._kwargs.get("damping", 0.4),
         )
         self._raw = None
-        self._potential = np.divide(potential, self.bias)
+        self._potential = potential
 
     def _compute_displacement_mesh(self) -> None:
         """Displacement on mesh from the potential on mesh via centered periodic finite differences."""
@@ -322,9 +343,8 @@ class MultigridSolver(PoissonSolver):
         box = np.asarray(self.mesh.boxsize, dtype=self._dtype)
 
         phi = self.potential.reshape(tuple(int(n) for n in nmesh))
-        dx = box[0] / np.float32(nmesh[0])
-        dy = box[1] / np.float32(nmesh[1])
-        dz = box[2] / np.float32(nmesh[2])
+        cell = (box / nmesh).astype(self._dtype)      # the working precision, not float32
+        dx, dy, dz = cell[0], cell[1], cell[2]
 
         displacement = np.empty(tuple(int(n) for n in nmesh) + (3,), dtype=phi.dtype)
         gradient_periodic_jit(phi, displacement, dx, dy, dz)
@@ -332,24 +352,27 @@ class MultigridSolver(PoissonSolver):
         self._displacement = displacement
 
     
-    def read_displacement_at(self, positions: np.ndarray, mas: str = "CIC") -> np.ndarray:
+    def read_displacement_at(self, positions: np.ndarray, mas: str = "CIC",
+                             survey_frame: bool = False) -> np.ndarray:
         if self._potential is None:
             self._compute_potential_mesh()
-        
+
+        mas = format_mas(mas)
         disp = np.empty_like(positions)
         nmesh = np.asarray(self.mesh.nmesh, dtype=np.int32)
-        
-        if mas.lower() == "cic":
+        min_corner = np.asarray(self.mesh.min_corner, dtype=positions.dtype) if survey_frame else None
+
+        if mas == "CIC":
             differentiate_potential_jit_cic(
-                self.potential.reshape(tuple(nmesh)), positions, disp, 
-                nmesh, offset_x=0, boxsize=self.mesh.boxsize
+                self.potential.reshape(tuple(nmesh)), positions, disp,
+                nmesh, offset_x=0, boxsize=self.mesh.boxsize, min_corner=min_corner, pbc=self._pbc
             )
-        elif mas.lower() == "tsc":
+        elif mas == "TSC":
             differentiate_potential_tsc_jit(
-                self.potential.reshape(tuple(nmesh)), positions, disp, 
-                nmesh, self.mesh.boxsize 
+                self.potential.reshape(tuple(nmesh)), positions, disp,
+                nmesh, self.mesh.boxsize, min_corner=min_corner, pbc=self._pbc
             )
         else:
-            raise ValueError(f"MAS {mas} non supportato.")
-            
+            raise ValueError(f"MAS {mas!r} not supported by the multigrid read-out (use 'CIC' or 'TSC').")
+
         return disp

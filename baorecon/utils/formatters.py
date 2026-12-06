@@ -1,5 +1,6 @@
 import numpy as np
 from baorecon.utils.loggers import setup_logger
+from baorecon.utils.reductions import position_bounds
 logger = setup_logger(__name__)
 
 def _check_weights(weights):
@@ -8,10 +9,28 @@ def _check_weights(weights):
     if weights.min() < 0:
         raise ValueError("weights must be non-negative")
 
+def weights_in(weights, dtype=np.float32) -> np.ndarray:
+    """Weights at no more than the working precision ``dtype``, never more.
+
+    A weight is read once per particle, in the mass assignment, where it is
+    multiplied into the mesh's precision; promoting it there is exact, so
+    holding a float32 column as float64 buys nothing but a copy the size of
+    the catalogue. Hence: a float column narrower than or equal to ``dtype``
+    is returned as it is, by reference; a wider one, or a non-float one, is
+    cast down to ``dtype``.
+    """
+    arr = np.asarray(weights)
+    dtype = np.dtype(dtype)
+    if arr.dtype.kind != "f" or arr.dtype.itemsize > dtype.itemsize:
+        return arr.astype(dtype)
+    return arr
+
+
 def format_weights(weights, size, dtype=np.float32) -> np.ndarray:
     """
     Format weights array. If weights is None, create an array of ones of given size.
-    Format the weights to the specified dtype.
+    Weights given are kept at or below ``dtype`` (:func:`weights_in`): never
+    promoted, cast down when wider.
 
     Parameters
     ----------
@@ -32,11 +51,10 @@ def format_weights(weights, size, dtype=np.float32) -> np.ndarray:
     """
     if weights is None:
         logger.debug("weights is None, creating an array of ones")
-        weights = np.ones(size, dtype=dtype)
-    else:
-        _check_weights(weights)
-
-    return np.asarray(weights, dtype=dtype)
+        return np.ones(size, dtype=dtype)
+    weights = weights_in(weights, dtype)
+    _check_weights(weights)
+    return weights
 
 def format_positions(positions, dtype=np.float32) -> np.ndarray:
     """
@@ -334,7 +352,8 @@ def check_boxsize(box_size: np.ndarray, positions: np.ndarray) -> bool:
     -------
     bool : True if box size is sufficient, False otherwise.
     """
-    max_sep = positions.max(axis=0) - positions.min(axis=0)
+    low, high = position_bounds(positions)
+    max_sep = high - low
 
     #check boxsize
     if (np.asarray(box_size) <= max_sep).any():
@@ -405,7 +424,8 @@ def set_boxsize_from_positions(positions: np.ndarray, padding: float, dtype=np.f
     np.ndarray
         The computed per-axis box size, shape (3,).
     """
-    max_sep = positions.max(axis=0) - positions.min(axis=0)
+    low, high = position_bounds(positions)
+    max_sep = high - low
     box_size = (max_sep + padding).astype(dtype)
     logger.info(
         f"Setting box size to {np.array2string(box_size, precision=4, separator=', ')} "
@@ -429,8 +449,7 @@ def set_boxcentre_from_positions(positions: np.ndarray, dtype=np.float32) -> np.
     np.ndarray
         The computed box centre.
     """
-    min_corner = positions.min(axis=0)
-    max_corner = positions.max(axis=0)
+    min_corner, max_corner = position_bounds(positions)
     boxcentre = 0.5 * (min_corner + max_corner)
     logger.info(f"Setting box centre to {boxcentre} from position range")
     return np.asarray(boxcentre, dtype=dtype)
@@ -468,11 +487,12 @@ def survey_to_box_frame(positions: np.ndarray, min_corner: np.ndarray, boxsize: 
     if pbc:
         np.mod(pos_shifted, boxsize, out=pos_shifted)
     else:
-        # validate bounds
-        if pos_shifted.min() < 0 or (pos_shifted.max(axis=0) > boxsize).any():
+        # validate bounds: six numbers from one pass, no boolean masks
+        low, high = position_bounds(pos_shifted)
+        if low.min() < 0 or (high > boxsize).any():
             raise ValueError(
                 f"Positions in box frame must be inside [0, boxsize] when pbc=False. "
-                f"Got min {pos_shifted.min()}, max {pos_shifted.max()}, boxsize {boxsize}."
+                f"Got min {low.min()}, max {high.max()}, boxsize {boxsize}."
             )
     return pos_shifted
 

@@ -9,6 +9,14 @@ grid, positions and weights follow the mesh's working precision
 (``mesh.dtype``), so a float64 mesh is honoured end-to-end. The GPU kernels
 operate in float32 only, so a ``device='gpu'`` call always works in (and
 returns) float32 regardless of ``mesh.dtype``.
+
+Positions may be given in the box frame (``[0, boxsize]``, the default) or in
+the survey frame (``survey_frame=True``): the mesh knows its own lower corner,
+and the CPU kernels move each coordinate to the box frame as they read it, so
+no box-frame copy of the catalogue is ever built. ``pbc`` applies to the
+coordinate and to the stencil alike: a periodic box wraps both. The result is
+the same bit for bit as painting ``survey_to_box_frame(pos, mesh.min_corner,
+...)``.
 """
 
 import warnings
@@ -37,27 +45,38 @@ _VALID = ("NGP", "CIC", "TSC")
 HALO_WIDTH = {"NGP": 1, "CIC": 1, "TSC": 2}
 
 
-def _validate_positions(pos, weights, boxsize, pbc):
+def _validate_positions(pos, weights, boxsize, pbc, min_corner=None):
     if pos.shape[1] != 3:
         raise ValueError("pos must have shape (N, 3)")
     if pos.shape[0] != weights.shape[0]:
         raise ValueError("pos and weights must have the same number of particles")
-    if (pos < 0).any() or (pos > boxsize).any():
+    # One parallel pass for the six extremes, instead of two boolean (N, 3)
+    # masks the size of the catalogue.
+    from baorecon.utils.reductions import position_bounds
+
+    low, high = position_bounds(pos)
+    if min_corner is not None:
+        # Six numbers: the bounds in the box frame, without the (N, 3) array.
+        low = low - min_corner
+        high = high - min_corner
+    if (low < 0).any() or (high > boxsize).any():
         if pbc:
             warnings.warn("Particles are outside the range [0, boxsize]. PBC is true and will be applied.")
         else:
             raise ValueError(
-                f"pos must be in the range [0, boxsize]. Got min {pos.min()} and max {pos.max()}."
+                f"pos must be in the range [0, boxsize]. Got min {low.min()} and max {high.max()}."
             )
 
 
 def assign(pos, weights, mesh, scheme="CIC", device="cpu", pbc=True, parallel=False,
-           dist=None):
+           survey_frame=False, dist=None):
     """Paint particles onto a fresh grid using the requested scheme.
 
     Returns a ``(Nx, Ny, Nz)`` grid. On the CPU the grid dtype follows the
     mesh's working precision (``mesh.dtype``); on the GPU it is always a float32
-    CuPy array.
+    CuPy array. With ``survey_frame=True`` the positions are in the survey
+    frame and are moved to the box frame inside the kernel (see the module
+    docstring); otherwise they must already be in ``[0, boxsize]``.
 
     In distributed mode (``dist`` is a :class:`~baorecon.utils.distributed.DistEnv`
     with ``world_size > 1``; GPU only) ``pos``/``weights`` are the *full*
@@ -76,24 +95,37 @@ def assign(pos, weights, mesh, scheme="CIC", device="cpu", pbc=True, parallel=Fa
 
     # GPU kernels are float32-only; on the CPU we stay type-neutral and follow
     # the mesh's working precision so a float64 mesh is not silently downcast.
+    # Weights are never promoted: a float32 column stays float32 under a
+    # float64 mesh, the kernel promotes each one exactly as it reads it.
+    from baorecon.utils.formatters import weights_in
+
     work_dtype = np.dtype(np.float32) if device == "gpu" else np.dtype(mesh.dtype)
 
     pos = np.asarray(pos, dtype=work_dtype)
     if weights is None:
         weights = np.ones(pos.shape[0], dtype=work_dtype)
     else:
-        weights = np.asarray(weights, dtype=work_dtype)
+        weights = weights_in(weights, work_dtype)
 
     boxsize = np.asarray(mesh.boxsize, dtype=work_dtype)
-    _validate_positions(pos, weights, boxsize, pbc)
+    min_corner = np.asarray(mesh.min_corner, dtype=pos.dtype) if survey_frame else None
+    _validate_positions(pos, weights, boxsize, pbc, min_corner)
     grid_shape = mesh.shape
 
     if device == "gpu":
         if not CUPY_AVAILABLE:
             raise RuntimeError("GPU backend requested, but it is not available (CuPy/CUDA missing).")
         if distributed:
+            # The slab kernels and the ownership test read box-frame positions.
+            if min_corner is not None:
+                pos = pos - min_corner
             return _assign_distributed(pos, weights, mesh, scheme, pbc, dist)
         pos_dev = cp.asarray(pos, dtype=cp.float32)
+        # The GPU kernels read box-frame positions: shift and wrap a device copy.
+        if min_corner is not None:
+            pos_dev = pos_dev - cp.asarray(min_corner, dtype=cp.float32)
+        if pbc:
+            pos_dev = cp.mod(pos_dev, cp.asarray(boxsize, dtype=cp.float32))
         weights_dev = cp.asarray(weights, dtype=cp.float32)
         mesh_dev = cp.zeros(grid_shape, dtype=cp.float32)
         boxsize_dev = cp.asarray(boxsize)
@@ -107,15 +139,15 @@ def assign(pos, weights, mesh, scheme="CIC", device="cpu", pbc=True, parallel=Fa
 
     grid = np.zeros(grid_shape, dtype=work_dtype)
     if scheme == "NGP":
-        return _cpu.ngp_assign(pos, boxsize, weights, grid, pbc=pbc)
+        return _cpu.ngp_assign(pos, boxsize, weights, grid, pbc=pbc, min_corner=min_corner)
     if scheme == "CIC":
         if parallel:
-            return _cpu.cic_assign_chunks(pos, boxsize, weights, grid, pbc=pbc)
-        return _cpu.cic_assign_serial(pos, boxsize, weights, grid, pbc=pbc)
+            return _cpu.cic_assign_chunks(pos, boxsize, weights, grid, pbc=pbc, min_corner=min_corner)
+        return _cpu.cic_assign_serial(pos, boxsize, weights, grid, pbc=pbc, min_corner=min_corner)
     if scheme == "TSC":
         if parallel:
-            return _cpu.tsc_assign_chunks(pos, boxsize, weights, grid, pbc=pbc)
-        return _cpu.tsc_assign_serial(pos, boxsize, weights, grid, pbc=pbc)
+            return _cpu.tsc_assign_chunks(pos, boxsize, weights, grid, pbc=pbc, min_corner=min_corner)
+        return _cpu.tsc_assign_serial(pos, boxsize, weights, grid, pbc=pbc, min_corner=min_corner)
 
 
 def _assign_distributed(pos, weights, mesh, scheme, pbc, dist):
@@ -186,12 +218,13 @@ def read_field_at(field_ext, pos, mesh, dist, scheme="CIC", pbc=True):
     return out_dev
 
 
-def readout(grid, pos, mesh, scheme="CIC", device="cpu", pbc=True):
+def readout(grid, pos, mesh, scheme="CIC", device="cpu", pbc=True, survey_frame=False):
     """Read out a scalar field defined on ``grid`` at particle positions.
 
     Returns a ``(N,)`` array of interpolated values (CuPy if ``device='gpu'``).
     On the CPU the values follow the field's floating precision (float64 fields
-    are not downcast); the GPU path works in float32.
+    are not downcast); the GPU path works in float32. ``survey_frame`` is as
+    in :func:`assign`.
     """
     scheme = scheme.strip().upper()
     if scheme not in _VALID:
@@ -204,8 +237,13 @@ def readout(grid, pos, mesh, scheme="CIC", device="cpu", pbc=True):
         if grid_dev.ndim == 3:
             grid_dev = grid_dev[..., cp.newaxis]
         pos_dev = cp.asarray(pos, dtype=cp.float32)
-        out_dev = cp.empty((pos_dev.shape[0], grid_dev.shape[-1]), dtype=cp.float32)
         boxsize_dev = cp.asarray(mesh.boxsize, dtype=cp.float32)
+        min_corner = np.asarray(mesh.min_corner, dtype=np.float32) if survey_frame else None
+        if min_corner is not None:
+            pos_dev = pos_dev - cp.asarray(min_corner, dtype=cp.float32)
+        if pbc:
+            pos_dev = cp.mod(pos_dev, boxsize_dev)
+        out_dev = cp.empty((pos_dev.shape[0], grid_dev.shape[-1]), dtype=cp.float32)
         if scheme == "CIC":
             _gpu.read_cic(grid_dev, pos_dev, boxsize_dev, out_dev, pbc)
         elif scheme == "TSC":
@@ -222,10 +260,11 @@ def readout(grid, pos, mesh, scheme="CIC", device="cpu", pbc=True):
     grid = np.asarray(grid, dtype=work_dtype)
     pos = np.asarray(pos, dtype=work_dtype)
     boxsize = np.asarray(mesh.boxsize, dtype=work_dtype)
+    min_corner = np.asarray(mesh.min_corner, dtype=pos.dtype) if survey_frame else None
     out = np.zeros(pos.shape[0], dtype=work_dtype)
     if scheme == "NGP":
-        return _cpu.ngp_read(pos, grid, boxsize, out, pbc=pbc)
+        return _cpu.ngp_read(pos, grid, boxsize, out, pbc=pbc, min_corner=min_corner)
     if scheme == "CIC":
-        return _cpu.cic_read(pos, grid, boxsize, out, pbc=pbc)
+        return _cpu.cic_read(pos, grid, boxsize, out, pbc=pbc, min_corner=min_corner)
     if scheme == "TSC":
-        return _cpu.tsc_read(pos, grid, boxsize, out, pbc=pbc)
+        return _cpu.tsc_read(pos, grid, boxsize, out, pbc=pbc, min_corner=min_corner)

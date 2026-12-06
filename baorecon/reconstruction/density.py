@@ -1,8 +1,8 @@
 """Overdensity field management.
 
 :class:`DensityManager` paints the data/random catalogues onto a mesh and
-builds the overdensity field ``delta``. It is solver-agnostic and centralizes
-box/position/weight formatting.
+builds the overdensity divided by the bias, ``delta_obs / bias``. It is
+solver-agnostic and centralizes box/position/weight formatting.
 """
 
 from typing import Optional
@@ -12,6 +12,7 @@ import numpy as np
 from baorecon.field_ops import smoothed_field
 from baorecon.mas import assign
 from baorecon.mesh.mesh import Mesh
+from baorecon.utils.reductions import position_bounds
 from baorecon.utils.formatters import (
     format_boxcentre,
     format_boxsize,
@@ -35,7 +36,7 @@ if CUPY_AVAILABLE:
 
 
 class DensityManager:
-    """Create and manage the overdensity field (delta) on data/random catalogues."""
+    """Create and manage the overdensity ``delta_obs / bias`` on data/random catalogues."""
 
     def __init__(
         self,
@@ -56,8 +57,11 @@ class DensityManager:
         sm_mode: str = "wrap",
         cellsize: Optional[float] = None,
         mas_parallel: bool = False,
+        bias: float = 1.0,
         dist=None,
     ) -> None:
+        if bias is None or bias <= 0:
+            raise ValueError(f"bias must be positive, got {bias}")
         # Distribution context (DistEnv). None/serial keeps the single-device
         # path untouched. In distributed mode every rank holds the full
         # catalogues (so the derived box geometry is bit-identical across
@@ -85,11 +89,10 @@ class DensityManager:
         self.smoothing_radius = smoothing_radius
         self.device = device
         self.threshold_randoms = threshold_randoms
+        self.bias = float(bias)
         self.sm_mode = sm_mode
         self.mas_parallel = mas_parallel
 
-        self.data_pos_box: Optional[np.ndarray] = None
-        self.random_pos_box: Optional[np.ndarray] = None
         self.data_weights: Optional[np.ndarray] = None
         self.random_weights: Optional[np.ndarray] = None
 
@@ -116,7 +119,8 @@ class DensityManager:
                     "cellsize is mutually exclusive with nmesh and boxsize; "
                     "provide either cellsize, or nmesh (+optional boxsize)."
                 )
-            extent = (self._raw_random_pos.max(axis=0) - self._raw_random_pos.min(axis=0)) + self.padding
+            low, high = position_bounds(self._raw_random_pos)
+            extent = (high - low) + self.padding
             self.nmesh, self.boxsize = nmesh_boxsize_from_cellsize(extent, self.cellsize, dtype=self.dtype)
             logger.info(f"cellsize={self.cellsize} -> nmesh={self.nmesh}, boxsize={self.boxsize}.")
         else:
@@ -136,16 +140,13 @@ class DensityManager:
 
         self.boxcentre = format_boxcentre(self.boxcentre, dtype=self.dtype)
 
-        self.data_pos_box = survey_to_box_frame(self._raw_data_pos, self.min_corner, self.boxsize,
-                                                pbc=self.pbc, dtype=self.dtype)
-        self.random_pos_box = survey_to_box_frame(self._raw_random_pos, self.min_corner, self.boxsize,
-                                                  pbc=self.pbc, dtype=self.dtype)
-        
-        del self._raw_data_pos
-        del self._raw_random_pos
-
-        self.data_weights = format_weights(self._raw_data_weights, size=len(self.data_pos_box), dtype=self.dtype)
-        self.random_weights = format_weights(self._raw_random_weights, size=len(self.random_pos_box), dtype=self.dtype)
+        # The catalogues stay in the survey frame, as given (references, no
+        # copy): the painting and read-out kernels move each position to the
+        # box frame as they read it (survey_frame=True), so the two (N, 3)
+        # box-frame arrays are never built. See data_pos_box / random_pos_box
+        # for an on-demand view.
+        self.data_weights = format_weights(self._raw_data_weights, size=len(self._raw_data_pos), dtype=self.dtype)
+        self.random_weights = format_weights(self._raw_random_weights, size=len(self._raw_random_pos), dtype=self.dtype)
 
         self.MAS = format_mas(self.MAS)
 
@@ -162,6 +163,33 @@ class DensityManager:
             self._dist_fft = DistributedFFT(self.dist, self.mesh.shape)
         return self._dist_fft
 
+    @property
+    def data_pos(self) -> np.ndarray:
+        """The data positions in the survey frame, as given (no copy)."""
+        return self._raw_data_pos
+
+    @property
+    def random_pos(self) -> np.ndarray:
+        """The random positions in the survey frame, as given (no copy)."""
+        return self._raw_random_pos
+
+    @property
+    def data_pos_box(self) -> np.ndarray:
+        """Data positions in the box frame ``[0, boxsize]``, computed on request.
+
+        A new array every time (``survey_to_box_frame`` of :attr:`data_pos`):
+        nothing is kept, so a run that never reads it never pays for it. Bind
+        it to a name if you need it more than once.
+        """
+        return survey_to_box_frame(self._raw_data_pos, self.min_corner, self.boxsize,
+                                   pbc=self.pbc, dtype=self.dtype)
+
+    @property
+    def random_pos_box(self) -> np.ndarray:
+        """Random positions in the box frame, computed on request (see :attr:`data_pos_box`)."""
+        return survey_to_box_frame(self._raw_random_pos, self.min_corner, self.boxsize,
+                                   pbc=self.pbc, dtype=self.dtype)
+
     def compute_delta(self, sm_mode: str = "wrap") -> np.ndarray:
         if self.device == "gpu":
             if not CUPY_AVAILABLE:
@@ -176,15 +204,15 @@ class DensityManager:
         dist_fft = self._get_dist_fft() if distributed else None
 
         logger.debug("Assigning data to mesh...")
-        data_rho = assign(self.data_pos_box, self.data_weights, self.mesh,
-                          scheme=self.MAS, device=self.device, pbc=self.pbc,
-                          parallel=self.mas_parallel, dist=self.dist)
+        data_rho = assign(self._raw_data_pos, self.data_weights, self.mesh,
+                          scheme=self.MAS, device=self.device, pbc=self.pbc, parallel=self.mas_parallel,
+                          survey_frame=True, dist=self.dist)
         data_rho = smoothed_field(data_rho, self.mesh, self.smoothing_radius, dist_fft=dist_fft)
 
         logger.debug("Assigning randoms to mesh...")
-        random_rho = assign(self.random_pos_box, self.random_weights, self.mesh,
-                            scheme=self.MAS, device=self.device, pbc=self.pbc,
-                            parallel=self.mas_parallel, dist=self.dist)
+        random_rho = assign(self._raw_random_pos, self.random_weights, self.mesh,
+                            scheme=self.MAS, device=self.device, pbc=self.pbc, parallel=self.mas_parallel,
+                            survey_frame=True, dist=self.dist)
         random_rho = smoothed_field(random_rho, self.mesh, self.smoothing_radius, dist_fft=dist_fft)
 
         logger.debug("Computing overdensity field...")
@@ -195,12 +223,15 @@ class DensityManager:
         sum_data = self.dist.allreduce_sum(float(xp.sum(data_rho)))
         sum_rand = self.dist.allreduce_sum(float(xp.sum(random_rho)))
         alpha = sum_data / sum_rand
-        threshold = self.threshold_randoms * sum_rand / len(self.random_pos_box)
+        threshold = self.threshold_randoms * sum_rand / len(self._raw_random_pos)
         th_mask = random_rho <= threshold
 
         xp.multiply(random_rho, alpha, out=random_rho)
         xp.subtract(data_rho, random_rho, out=data_rho)
         xp.putmask(random_rho, th_mask, 1.0)
+        # Bias in the scratch denominator: delta_obs / bias with no extra pass.
+        if self.bias != 1.0:
+            random_rho *= self.bias
         xp.divide(data_rho, random_rho, out=data_rho)
         xp.putmask(data_rho, th_mask, 0.0)
 

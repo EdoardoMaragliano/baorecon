@@ -62,8 +62,8 @@ def compute_k2(k_comps):
     return k2
 
 
-def build_inv_k2(k_comps, bias=1.0):
-    """Return ``1 / (bias * |k|^2)`` as a single real half-grid.
+def build_inv_k2(k_comps):
+    """Return ``1 / |k|^2`` as a single real half-grid.
 
     Wraps :func:`compute_k2` and inverts it in place, handling the ``k=0`` DC
     mode (set to 0 in the output). Array-module agnostic: on CuPy inputs the
@@ -80,7 +80,6 @@ def build_inv_k2(k_comps, bias=1.0):
         xp = np
 
     k2[0, 0, 0] = 1.0
-    k2 *= bias
     xp.divide(1.0, k2, out=k2)
     k2[0, 0, 0] = 0.0
     return k2
@@ -119,4 +118,10 @@ def divergence_from_components(get_component, k_comps, rfftn, irfftn, xp):
             div_k = v_k          # reuse the first transform as the accumulator
         else:
             div_k += v_k
+        # Drop the reference now that div_k owns (or has absorbed) the transform:
+        # ``v_k = rfftn(...)`` evaluates the call *before* rebinding the name, so
+        # holding on here would keep the previous half-grid alive across the next
+        # transform -- three of them at once instead of two. On i=0 this only
+        # releases the alias; div_k stays the owner.
+        v_k = None
     return irfftn(div_k, grid_shape)

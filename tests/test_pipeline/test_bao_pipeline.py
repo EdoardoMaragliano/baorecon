@@ -54,7 +54,15 @@ def dummy_catalogs(tmp_path_factory):
 
 @pytest.fixture(scope="module", params=["fits", "parquet"])
 def output_format(request):
-    """Exercise both on-disk catalog output formats."""
+    """Exercise both on-disk catalog output formats.
+
+    The parquet half is skipped where pyarrow is absent -- it is an optional
+    dependency behind one backend, and EDEN 3.1 does not carry it. Gating here
+    rather than on each test covers every consumer of the fixture at once.
+    """
+    if request.param == "parquet":
+        pytest.importorskip("pyarrow",
+                            reason="optional: backs the parquet backend only")
     return request.param
 
 
@@ -98,6 +106,7 @@ def test_config_all_outputs(request, tmp_path_factory, dummy_catalogs, output_fo
             "save": [
                 "catalogs",
                 "tracer_displacements",
+                "grid_density",
                 "grid_potential",
                 "grid_displacement",
                 "reconstructor_object",
@@ -125,6 +134,7 @@ def test_pipeline_saves_all_outputs(test_config_all_outputs):
     expected_keys = {
         "data_catalog",
         "random_catalog",
+        "grid_density",
         "grid_potential",
         "grid_displacement",
         "reconstructor_object",

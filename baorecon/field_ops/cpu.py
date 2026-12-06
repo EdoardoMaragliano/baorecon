@@ -10,6 +10,9 @@ import numpy as np
 import scipy.fft as sfft
 from numba import njit, prange
 
+from baorecon.utils.numba_flags import FASTMATH
+
+
 
 def divergence_FFT(vector_field: np.ndarray, k_components) -> np.ndarray:
     """Divergence of a vector field via the (real) FFT, on the CPU.
@@ -57,23 +60,46 @@ def divergence_finite_diff(vector_field: np.ndarray, cell_size: float) -> np.nda
             np.gradient(vector_field[..., 2], cell_size, axis=2))
 
 
-@njit(parallel=True, fastmath=True)
-def interpolate_cic_vector(pos, field, boxsize, pbc=True, dtype=np.float32):
+@njit(parallel=True, fastmath=FASTMATH, cache=True)
+def interpolate_cic_vector(pos, field, boxsize, pbc=True, dtype=np.float32, min_corner=None):
     """Trilinear CIC interpolation of a vector field at particle positions.
 
-    ``boxsize`` is a length-3 array giving the per-axis box size.
+    ``boxsize`` is a length-3 array giving the per-axis box size, and the grid
+    size is read per axis from ``field.shape``: cubic and rectangular meshes
+    share one code path. Taking a single mesh size from axis 0 would mis-size the
+    cells on the other two and index the wrong nodes -- and where axis 0 is the
+    longest, clamp past the end of a shorter axis.
+
+    ``min_corner`` moves survey-frame positions to the box frame as they are read,
+    and ``pbc`` wraps the coordinate and the stencil, as in
+    :mod:`baorecon.mas.cpu`; ``min_corner=None`` means ``pos`` is already in the
+    box frame.
     """
     N = pos.shape[0]
-    nmesh = field.shape[0]
+    nx = field.shape[0]
+    ny = field.shape[1]
+    nz = field.shape[2]
     out = np.zeros((N, 3), dtype=dtype)
-    csx = boxsize[0] / nmesh
-    csy = boxsize[1] / nmesh
-    csz = boxsize[2] / nmesh
+    csx = boxsize[0] / nx
+    csy = boxsize[1] / ny
+    csz = boxsize[2] / nz
 
     for idx in prange(N):
-        fx = pos[idx, 0] / csx
-        fy = pos[idx, 1] / csy
-        fz = pos[idx, 2] / csz
+        x0 = pos[idx, 0]
+        x1 = pos[idx, 1]
+        x2 = pos[idx, 2]
+        if min_corner is not None:
+            # Survey -> box frame on the fly (see baorecon.mas.cpu).
+            x0 = x0 - min_corner[0]
+            x1 = x1 - min_corner[1]
+            x2 = x2 - min_corner[2]
+        if pbc:
+            x0 = x0 % boxsize[0]
+            x1 = x1 % boxsize[1]
+            x2 = x2 % boxsize[2]
+        fx = x0 / csx
+        fy = x1 / csy
+        fz = x2 / csz
 
         i0 = int(fx)
         j0 = int(fy)
@@ -84,19 +110,19 @@ def interpolate_cic_vector(pos, field, boxsize, pbc=True, dtype=np.float32):
         tz = fz - k0
 
         if pbc:
-            i0 = i0 % nmesh
-            j0 = j0 % nmesh
-            k0 = k0 % nmesh
-            i1 = (i0 + 1) % nmesh
-            j1 = (j0 + 1) % nmesh
-            k1 = (k0 + 1) % nmesh
+            i0 = i0 % nx
+            j0 = j0 % ny
+            k0 = k0 % nz
+            i1 = (i0 + 1) % nx
+            j1 = (j0 + 1) % ny
+            k1 = (k0 + 1) % nz
         else:
-            i0 = min(i0, nmesh - 1)
-            j0 = min(j0, nmesh - 1)
-            k0 = min(k0, nmesh - 1)
-            i1 = min(i0 + 1, nmesh - 1)
-            j1 = min(j0 + 1, nmesh - 1)
-            k1 = min(k0 + 1, nmesh - 1)
+            i0 = min(i0, nx - 1)
+            j0 = min(j0, ny - 1)
+            k0 = min(k0, nz - 1)
+            i1 = min(i0 + 1, nx - 1)
+            j1 = min(j0 + 1, ny - 1)
+            k1 = min(k0 + 1, nz - 1)
 
         for c in range(3):
             c000 = field[i0, j0, k0, c]
@@ -133,20 +159,37 @@ def tsc_weight(dx):
         return 0.0
 
 
-@njit(parallel=True, fastmath=True)
-def interpolate_tsc_vector(pos, field, boxsize, pbc=True, dtype=np.float32):
-    """TSC interpolation of a vector field at particle positions."""
+@njit(parallel=True, fastmath=FASTMATH, cache=True)
+def interpolate_tsc_vector(pos, field, boxsize, pbc=True, dtype=np.float32, min_corner=None):
+    """TSC interpolation of a vector field at particle positions.
+
+    Per-axis grid size, ``min_corner`` and ``pbc``, as in :func:`interpolate_cic_vector`.
+    """
     N = pos.shape[0]
-    nmesh = field.shape[0]
+    nx = field.shape[0]
+    ny = field.shape[1]
+    nz = field.shape[2]
     out = np.zeros((N, 3), dtype=dtype)
-    csx = boxsize[0] / nmesh
-    csy = boxsize[1] / nmesh
-    csz = boxsize[2] / nmesh
+    csx = boxsize[0] / nx
+    csy = boxsize[1] / ny
+    csz = boxsize[2] / nz
 
     for idx in prange(N):
-        fx = pos[idx, 0] / csx
-        fy = pos[idx, 1] / csy
-        fz = pos[idx, 2] / csz
+        x0 = pos[idx, 0]
+        x1 = pos[idx, 1]
+        x2 = pos[idx, 2]
+        if min_corner is not None:
+            # Survey -> box frame on the fly (see baorecon.mas.cpu).
+            x0 = x0 - min_corner[0]
+            x1 = x1 - min_corner[1]
+            x2 = x2 - min_corner[2]
+        if pbc:
+            x0 = x0 % boxsize[0]
+            x1 = x1 % boxsize[1]
+            x2 = x2 % boxsize[2]
+        fx = x0 / csx
+        fy = x1 / csy
+        fz = x2 / csz
 
         i0 = int(np.floor(fx + 0.5))
         j0 = int(np.floor(fy + 0.5))
@@ -158,9 +201,9 @@ def interpolate_tsc_vector(pos, field, boxsize, pbc=True, dtype=np.float32):
                 continue
             i_idx = i0 + di
             if pbc:
-                i_idx = i_idx % nmesh
+                i_idx = i_idx % nx
             else:
-                i_idx = min(max(i_idx, 0), nmesh - 1)
+                i_idx = min(max(i_idx, 0), nx - 1)
 
             for dj in range(-1, 2):
                 wy = tsc_weight(fy - (j0 + dj))
@@ -168,9 +211,9 @@ def interpolate_tsc_vector(pos, field, boxsize, pbc=True, dtype=np.float32):
                     continue
                 j_idx = j0 + dj
                 if pbc:
-                    j_idx = j_idx % nmesh
+                    j_idx = j_idx % ny
                 else:
-                    j_idx = min(max(j_idx, 0), nmesh - 1)
+                    j_idx = min(max(j_idx, 0), ny - 1)
 
                 for dk in range(-1, 2):
                     wz = tsc_weight(fz - (k0 + dk))
@@ -178,9 +221,9 @@ def interpolate_tsc_vector(pos, field, boxsize, pbc=True, dtype=np.float32):
                         continue
                     k_idx = k0 + dk
                     if pbc:
-                        k_idx = k_idx % nmesh
+                        k_idx = k_idx % nz
                     else:
-                        k_idx = min(max(k_idx, 0), nmesh - 1)
+                        k_idx = min(max(k_idx, 0), nz - 1)
 
                     w_tot = wx * wy * wz
                     for c in range(3):
@@ -193,18 +236,24 @@ def interpolate_tsc_vector(pos, field, boxsize, pbc=True, dtype=np.float32):
 #### interpolate potential at particle positions    ####
 ########################################################
 
-@njit(fastmath=True, parallel=True, cache=True, nogil=True)
+@njit(fastmath=FASTMATH, parallel=True, cache=True, nogil=True)
 def differentiate_potential_jit_cic(
                 mesh: np.ndarray, 
                 positions: np.ndarray, 
                 shifts: np.ndarray, 
                 nmesh_dims: np.ndarray, 
                 offset_x: int, 
-                boxsize: np.ndarray
+                boxsize: np.ndarray,
+                min_corner=None,
+                pbc=False,
                 ) -> None:
     """
     Interpolates the gravitational potential 'mesh' at particle 'positions' using the Cloud-In-Cell (CIC) scheme.
     Calculates displacement vectors at particle positions and writes the results directly into the 'shifts' buffer.
+    ``min_corner`` moves survey-frame positions to the box frame as they are read
+    (see :mod:`baorecon.mas.cpu`); ``min_corner=None`` means box frame. ``pbc``
+    wraps the coordinate into the box; the stencil indices are always
+    periodic here, as the multigrid potential is.
     """
     
     nx = int(nmesh_dims[0])
@@ -223,10 +272,21 @@ def differentiate_potential_jit_cic(
     norm_z = nz / (2.0 * bs[2])
 
     for ii in prange(n_particles):
-        
-        gx = positions[ii, 0] * inv_dx
-        gy = positions[ii, 1] * inv_dy
-        gz = positions[ii, 2] * inv_dz
+        x0 = positions[ii, 0]
+        x1 = positions[ii, 1]
+        x2 = positions[ii, 2]
+        if min_corner is not None:
+            # Survey -> box frame on the fly (see baorecon.mas.cpu).
+            x0 = x0 - min_corner[0]
+            x1 = x1 - min_corner[1]
+            x2 = x2 - min_corner[2]
+        if pbc:
+            x0 = x0 % boxsize[0]
+            x1 = x1 % boxsize[1]
+            x2 = x2 % boxsize[2]
+        gx = x0 * inv_dx
+        gy = x1 * inv_dy
+        gz = x2 * inv_dz
         
         ix0 = int(gx)
         iy0 = int(gy)
@@ -311,16 +371,19 @@ def differentiate_potential_jit_cic(
         shifts[ii, 2] = - pz * norm_z
 
 
-@njit(fastmath=True, parallel=True, cache=True, nogil=True)
+@njit(fastmath=FASTMATH, parallel=True, cache=True, nogil=True)
 def differentiate_potential_tsc_jit(
                 mesh: np.ndarray, 
                 positions: np.ndarray, 
                 shifts: np.ndarray, 
                 nmesh_dims: np.ndarray, 
                 boxsize: np.ndarray,
+                min_corner=None,
+                pbc=False,
                 ) -> None:
     """
     Interpolates the gravitational potential 'mesh' at particle 'positions' using the Triangular Shaped Cloud (TSC) scheme.
+    ``min_corner`` and ``pbc`` as in :func:`differentiate_potential_jit_cic`.
     """
     
     nx = int(nmesh_dims[0])
@@ -332,9 +395,21 @@ def differentiate_potential_tsc_jit(
     norm = nmesh_dims / (2.0 * boxsize)
 
     for ii in prange(n_particles):
-        gx = positions[ii, 0] * inv_cell[0]
-        gy = positions[ii, 1] * inv_cell[1]
-        gz = positions[ii, 2] * inv_cell[2]
+        x0 = positions[ii, 0]
+        x1 = positions[ii, 1]
+        x2 = positions[ii, 2]
+        if min_corner is not None:
+            # Survey -> box frame on the fly (see baorecon.mas.cpu).
+            x0 = x0 - min_corner[0]
+            x1 = x1 - min_corner[1]
+            x2 = x2 - min_corner[2]
+        if pbc:
+            x0 = x0 % boxsize[0]
+            x1 = x1 % boxsize[1]
+            x2 = x2 % boxsize[2]
+        gx = x0 * inv_cell[0]
+        gy = x1 * inv_cell[1]
+        gz = x2 * inv_cell[2]
         
         # Replaced round() with floor(x + 0.5)
         ix_c = int(np.floor(gx + 0.5))
@@ -378,7 +453,7 @@ def differentiate_potential_tsc_jit(
 ###########################
 ########## GRADIENT
 ###########################
-@njit(parallel=True, fastmath=True)
+@njit(parallel=True, fastmath=FASTMATH, cache=True)
 def gradient_periodic_jit(phi, displacement, dx, dy, dz):
     """Centered finite-difference gradient with periodic indices.
 
@@ -399,3 +474,44 @@ def gradient_periodic_jit(phi, displacement, dx, dy, dz):
                 displacement[i,j,k,0] = (phi[ip,j,k] - phi[im,j,k]) / (2*dx)
                 displacement[i,j,k,1] = (phi[i,jp,k] - phi[i,jm,k]) / (2*dy)
                 displacement[i,j,k,2] = (phi[i,j,kp] - phi[i,j,km]) / (2*dz)
+
+
+###########################
+########## TRACER SHIFT
+###########################
+@njit(parallel=True, fastmath=FASTMATH, cache=True, nogil=True)
+def shifted_positions_rsd(pos, psi, f, radial, los, out):
+    """Shifted tracer positions ``pos - (psi + f (psi . n) n)`` in one pass.
+
+    ``n`` is the line of sight: the radial unit vector ``pos/|pos|`` when
+    ``radial`` is True (no RSD term where ``|pos| == 0``), the fixed vector
+    ``los`` otherwise (``|los|`` need not be 1). ``f = 0`` gives the plain
+    real-space shift ``pos - psi``. Equivalent to
+    ``pos - (psi + BAOReconstructor.get_rsd_displacement(psi, pos))`` up to
+    rounding; no temporaries, all cores. ``out`` is returned.
+    """
+    for i in prange(pos.shape[0]):
+        x = pos[i, 0]
+        y = pos[i, 1]
+        z = pos[i, 2]
+        px = psi[i, 0]
+        py = psi[i, 1]
+        pz = psi[i, 2]
+        if radial:
+            nx = x
+            ny = y
+            nz = z
+        else:
+            nx = los[0]
+            ny = los[1]
+            nz = los[2]
+        n2 = nx * nx + ny * ny + nz * nz
+        if n2 > 0.0:
+            a = f * (px * nx + py * ny + pz * nz) / n2
+            px += a * nx
+            py += a * ny
+            pz += a * nz
+        out[i, 0] = x - px
+        out[i, 1] = y - py
+        out[i, 2] = z - pz
+    return out

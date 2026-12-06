@@ -11,7 +11,7 @@ that this implementation follows).
 
 * `device: gpu` prerequisites (CuPy matching your CUDA toolkit; see
   `docs/gpu_environment.md`),
-* `mpi4py` on top of a working MPI (e.g. OpenMPI) -- `requirements/gpu.txt`,
+* `mpi4py` on top of a working MPI (e.g. OpenMPI) -- `pip install -e ".[multigpu]"`,
 * NCCL, which ships inside the `cupy-cuda12x` wheel (`cupy.cuda.nccl`),
 * `Nx % P == 0` and `Ny % P == 0` (equal slab blocks); the run aborts with a
   clear error otherwise. `P` must not exceed the number of x-planes.
@@ -103,6 +103,25 @@ Limitations (current, by design -- see the audit):
   NVLink/PCIe);
 * the `reconstructor_object` pickle save is skipped in distributed mode;
 * GPU MAS remains float32 (unchanged from single-GPU).
+
+## Troubleshooting
+
+* **Every rank hangs at 100 % GPU utilisation on the first collective** (the
+  Python stack sits in a CuPy kernel load or in a NCCL call, and even a plain
+  `allReduce` never returns): NCCL picked the PCIe peer-to-peer transport on a
+  machine where P2P writes between the GPUs do not complete (ACS / IOMMU
+  settings on the PCIe switch). Seen on `teogpu03` (4 x L40S, PCIe, no
+  NVLink). Force the shared-memory transport instead:
+
+  ```bash
+  NCCL_P2P_DISABLE=1 mpirun -np 4 python examples/run_bao_pipeline.py config.yaml
+  ```
+
+  `NCCL_DEBUG=INFO NCCL_DEBUG_SUBSYS=INIT,P2P` shows the transport chosen per
+  channel (`via P2P/CUMEM` hangs there, `via SHM/direct` works).
+* **Slow or stuck kernel compilation with many ranks**: point the CuPy kernel
+  cache at a node-local disk (`CUPY_CACHE_DIR=/tmp/$USER/cupy-cache`) rather
+  than a network home directory.
 
 ## Testing and benchmarking
 

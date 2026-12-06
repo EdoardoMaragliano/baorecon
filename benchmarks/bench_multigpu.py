@@ -78,7 +78,7 @@ def main():
 
     def _solve():
         solver = FFTSolverGPU(delta_on_mesh=delta, mesh=mesh, los=los,
-                              f=0.8, bias=1.5, RSDspace="RedshiftSpace",
+                              beta=0.8 / 1.5, RSDspace="RedshiftSpace",
                               n_iterations=args.iters, dist=env)
         return solver.displacement
 

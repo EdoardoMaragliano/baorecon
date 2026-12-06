@@ -1,5 +1,8 @@
 # Generated benchmark artifacts -- keep the folders (via .gitkeep), ignore outputs.
 results/*
+results_*/
 figures/*
 !results/.gitkeep
 !figures/.gitkeep
+*.sh
+slurm/*.out

@@ -1,4 +1,4 @@
-"""End-to-end BAO reconstruction pipeline driven by YAML configuration."""
+"""End-to-end BAO reconstruction pipeline driven by a YAML or INI configuration."""
 
 from __future__ import annotations
 
@@ -10,9 +10,11 @@ import pickle
 import numpy as np
 from astropy.io import fits
 
+from baorecon.pipeline._cone import build_frame, rotate_all, unrotate_all
 from baorecon.reconstruction.bao_reconstructor import BAOReconstructor
+from baorecon.utils.frames import ConeFrame
 from baorecon.io.catalog_io import Catalog
-from baorecon.io.config import CatalogConfig
+from baorecon.io.config import CatalogConfig, resolve_coordinate_input
 from baorecon.io.naming import NamingTokenizer
 from baorecon.utils.coordinates import create_cosmology, radec_z_to_xyz, xyz_to_radec_z
 from baorecon.utils.formatters import format_positions
@@ -58,7 +60,8 @@ class ReconstructionPipeline:
 
     def __init__(self, config_file: str) -> None:
         self.config_file = config_file
-        self.config = CatalogConfig.from_yaml(config_file)
+        # YAML or INI, chosen by extension.
+        self.config = CatalogConfig.from_file(config_file)
         self.catalog = Catalog(self.config)
         self.cosmology = create_cosmology(**self.config.cosmology)
 
@@ -79,6 +82,12 @@ class ReconstructionPipeline:
         # reconstructor: the coordinate helpers now preserve their input dtype,
         # so the pipeline must own the cast rather than relying on them.
         self.dtype = np.dtype(self.config.reconstruction.get("dtype", "float32")).type
+
+        # Optional cone alignment: rotate the catalogue so the survey's mean line
+        # of sight lies along z, which tightens the bounding box. Off by default,
+        # so existing runs are unchanged; the frame is built in convert_to_xyz.
+        self.align_cone = bool(self.config.reconstruction.get("align_cone", False))
+        self.cone_frame: Optional[ConeFrame] = None
 
         self.data_pos_ra: Optional[np.ndarray] = None
         self.data_pos_dec: Optional[np.ndarray] = None
@@ -119,13 +128,36 @@ class ReconstructionPipeline:
         ) = self.catalog.get_positions_weights_ids(target_dtype=self.dtype)
 
     def convert_to_xyz(self) -> Tuple[np.ndarray, np.ndarray]:
-        """Convert RA/DEC/redshift coordinates to Cartesian coordinates."""
+        """Put the catalogue positions into Cartesian form for the reconstructor.
+
+        With ``coordinate_system.input = "ra_dec_z"`` (the default) the observed
+        RA/DEC/redshift columns are converted through the configured cosmology.
+        With ``"cartesian"`` the columns already are x/y/z and are only stacked:
+        no cosmology, no angular units, no distance units are involved.
+        """
         if self.data_pos_ra is None or self.random_pos_ra is None:
             self.load_catalogs()
 
         coordinate_cfg = self.config.coordinate_system
+        if resolve_coordinate_input(coordinate_cfg) == "cartesian":
+            # The catalogue columns already are x/y/z: stack them and skip the
+            # conversion entirely. No cosmology is involved on this path.
+            logger.info("Input coordinates are Cartesian; skipping the sky conversion.")
+            self.data_pos_xyz = format_positions(
+                np.column_stack((self.data_pos_ra, self.data_pos_dec, self.data_pos_z)),
+                dtype=self.dtype)
+            self.random_pos_xyz = format_positions(
+                np.column_stack((self.random_pos_ra, self.random_pos_dec, self.random_pos_z)),
+                dtype=self.dtype)
+            if self.align_cone:
+                # No angles on this path -- the axis comes from the random positions.
+                self.cone_frame = build_frame(self.dtype, positions=self.random_pos_xyz)
+                rotate_all(self.cone_frame, self.data_pos_xyz, self.random_pos_xyz)
+            self.data_pos_ra = self.data_pos_dec = self.data_pos_z = None
+            self.random_pos_ra = self.random_pos_dec = self.random_pos_z = None
+            return self.data_pos_xyz, self.random_pos_xyz
+
         ra_dec_unit = coordinate_cfg.get("ra_dec_unit", "deg")
-        frame = coordinate_cfg.get("frame", "icrs")
         distance_unit = coordinate_cfg.get("distance_unit", "Mpc/h")
 
         data_xyz, _ = radec_z_to_xyz(
@@ -134,7 +166,6 @@ class ReconstructionPipeline:
             self.data_pos_z,
             cosmo=self.cosmology,
             ra_dec_unit=ra_dec_unit,
-            frame=frame,
             distance_unit=distance_unit,
         )
         random_xyz, _ = radec_z_to_xyz(
@@ -143,11 +174,16 @@ class ReconstructionPipeline:
             self.random_pos_z,
             cosmo=self.cosmology,
             ra_dec_unit=ra_dec_unit,
-            frame=frame,
             distance_unit=distance_unit,
         )
         # Positions are already loaded at the working precision (self.dtype) and
         # coordinates.py preserves it, so format_positions just validates shape.
+        # Build the cone frame while the angles are still alive: they are dropped
+        # just below, and from_angles is the cheaper route anyway.
+        if self.align_cone:
+            self.cone_frame = build_frame(
+                self.dtype, ra=self.random_pos_ra, dec=self.random_pos_dec)
+
         # Drop the raw RA/DEC/z now -- only needed to build the xyz arrays (the
         # random catalogue is the large one).
         self.data_pos_ra = self.data_pos_dec = self.data_pos_z = None
@@ -155,6 +191,8 @@ class ReconstructionPipeline:
 
         self.data_pos_xyz = format_positions(data_xyz, dtype=self.dtype)
         self.random_pos_xyz = format_positions(random_xyz, dtype=self.dtype)
+        if self.cone_frame is not None:
+            rotate_all(self.cone_frame, self.data_pos_xyz, self.random_pos_xyz)
         return self.data_pos_xyz, self.random_pos_xyz
 
 
@@ -193,6 +231,7 @@ class ReconstructionPipeline:
             rectype=reconstruction_cfg.get("rectype", "rec-sym"),
             f=float(reconstruction_cfg.get("f", 0.88)),
             bias=float(reconstruction_cfg.get("bias", 1.0)),
+            beta=None if reconstruction_cfg.get("beta") is None else float(reconstruction_cfg["beta"]),
             MAS=reconstruction_cfg.get("MAS", "CIC"),
             dtype=self.dtype,
             threshold_randoms=float(reconstruction_cfg.get("threshold_randoms", 0.7)),
@@ -214,25 +253,51 @@ class ReconstructionPipeline:
         return self.data_rec_xyz, self.random_rec_xyz
 
     def convert_back(self) -> Tuple[np.ndarray, ...]:
-        """Convert reconstructed XYZ coordinates back to RA/DEC/redshift.
+        """Return the reconstructed positions in the run's input coordinate system.
 
-        RA and DEC are kept as separate 1D arrays (not stacked into an (N, 2)),
-        so the large random catalogue avoids an extra full-size allocation.
+        For ``ra_dec_z`` input the reconstructed XYZ is converted back to
+        RA/DEC/redshift. For ``cartesian`` input there is nothing to convert:
+        the reconstructed positions are already the output.
+
+        The three components are kept as separate 1D arrays (not stacked into an
+        (N, 2)), so the large random catalogue avoids an extra full-size copy.
         """
         if self.data_rec_xyz is None or self.random_rec_xyz is None:
             self.reconstruct()
 
-        logger.info("Converting back to RA/DEC/redshift...")
+        if self.cone_frame is not None:
+            # Back to the survey frame before anything reads these as sky
+            # positions. The pre-reconstruction arrays go too while they are
+            # still alive: _save_catalogs forms the tracer displacements as
+            # ``pos_xyz - rec_xyz``, which would otherwise straddle two frames.
+            unrotate_all(self.cone_frame, self.data_rec_xyz, self.random_rec_xyz,
+                         self.data_pos_xyz, self.random_pos_xyz)
+
         coordinate_cfg = self.config.coordinate_system
+        if resolve_coordinate_input(coordinate_cfg) == "cartesian":
+            # Cartesian in, Cartesian out: the reconstructed positions are already
+            # the output. Converting them to the sky would invent RA/DEC/z from a
+            # box through a cosmology that never entered the run. These are views
+            # on the (N, 3) arrays, so nothing is copied; the write-out path puts
+            # them back into the configured coord1/coord2/coord3 columns.
+            logger.info("Input coordinates were Cartesian; no back-conversion needed.")
+            (self.data_rec_ra, self.data_rec_dec, self.data_rec_z) = (
+                self.data_rec_xyz[:, 0], self.data_rec_xyz[:, 1], self.data_rec_xyz[:, 2])
+            (self.random_rec_ra, self.random_rec_dec, self.random_rec_z) = (
+                self.random_rec_xyz[:, 0], self.random_rec_xyz[:, 1], self.random_rec_xyz[:, 2])
+            return (
+                self.data_rec_ra, self.data_rec_dec, self.data_rec_z,
+                self.random_rec_ra, self.random_rec_dec, self.random_rec_z,
+            )
+
+        logger.info("Converting back to RA/DEC/redshift...")
         ra_dec_unit = coordinate_cfg.get("ra_dec_unit", "deg")
-        frame = coordinate_cfg.get("frame", "icrs")
         distance_unit = coordinate_cfg.get("distance_unit", "Mpc/h")
 
         self.data_rec_ra, self.data_rec_dec, self.data_rec_z, _ = xyz_to_radec_z(
             self.data_rec_xyz,
             cosmo=self.cosmology,
             ra_dec_unit=ra_dec_unit,
-            frame=frame,
             distance_unit=distance_unit,
         )
 
@@ -240,7 +305,6 @@ class ReconstructionPipeline:
             self.random_rec_xyz,
             cosmo=self.cosmology,
             ra_dec_unit=ra_dec_unit,
-            frame=frame,
             distance_unit=distance_unit,
         )
 
@@ -278,18 +342,22 @@ class ReconstructionPipeline:
         return output_folder, base_name, save_options
 
     def _save_grids(self, output_folder: Path, base_name: str, save_options: set) -> Dict[str, str]:
-        """Save the grid potential/displacement and the pickled reconstructor.
+        """Save the density/potential/displacement grids and the pickled reconstructor.
 
         Each grid is copied to host, written, and its host copy released before
-        the next (larger) grid is converted -- so the potential and displacement
-        host copies are never held at once. On the GPU path the device grid is
-        also dropped once it is on disk (freeing the pool), so the device
-        potential is gone before the 3x-larger displacement host copy is made.
-        Both are skipped when ``reconstructor_object`` is requested, since the
-        pickle serialises the solver with its grids intact.
+        the next (larger) grid is converted -- so the density, potential, and
+        displacement host copies are never held at once. On the GPU path the
+        device grid is also dropped once it is on disk (freeing the pool), so
+        e.g. the device potential is gone before the 3x-larger displacement
+        host copy is made. All drops are skipped when ``reconstructor_object``
+        is requested, since the pickle serialises the reconstructor with its
+        grids intact.
         """
         saved_paths: Dict[str, str] = {}
         solver = self.reconstructor.solver if self.reconstructor is not None else None
+        density_manager = (
+            getattr(self.reconstructor, "_density_manager", None) if self.reconstructor is not None else None
+        )
         keep_grids = "reconstructor_object" in save_options
         on_gpu = self.config.reconstruction.get("device", "cpu") == "gpu"
 
@@ -306,11 +374,11 @@ class ReconstructionPipeline:
             logger.info("Saved FITS image to {0}".format(path))
             return path
 
-        def _drop_device_grid(attr: str, still_needed: bool = False) -> None:
-            """Drop the solver's reference to a saved grid and reclaim its memory."""
-            if keep_grids or still_needed or solver is None:
+        def _drop_device_grid(obj, attr: str, still_needed: bool = False) -> None:
+            """Drop ``obj``'s reference to a saved grid and reclaim its memory."""
+            if keep_grids or still_needed or obj is None:
                 return
-            setattr(solver, attr, None)
+            setattr(obj, attr, None)
             if on_gpu:
                 try:
                     import cupy as cp
@@ -318,6 +386,16 @@ class ReconstructionPipeline:
                     cp.get_default_memory_pool().free_all_blocks()
                 except ImportError:
                     pass
+
+        if "grid_density" in save_options:
+            assert density_manager is not None
+            density = density_manager.delta_on_mesh
+            if density is not None:
+                saved_paths["grid_density"] = _save_fits_image(density, "_density.fits")
+            else:
+                logger.warning("Density not computed or available. Skipping save.")
+            del density
+            _drop_device_grid(density_manager, "_delta_on_mesh")
 
         if "grid_potential" in save_options:
             assert solver is not None
@@ -333,7 +411,7 @@ class ReconstructionPipeline:
                 "grid_displacement" in save_options
                 and getattr(solver, "_displacement", None) is None
             )
-            _drop_device_grid("_potential", still_needed=still_needed)
+            _drop_device_grid(solver, "_potential", still_needed=still_needed)
 
         if "grid_displacement" in save_options:
             assert solver is not None
@@ -343,7 +421,7 @@ class ReconstructionPipeline:
             else:
                 logger.warning("Displacement not computed or available in solver. Skipping save.")
             del displacement
-            _drop_device_grid("_displacement")
+            _drop_device_grid(solver, "_displacement")
 
         if "reconstructor_object" in save_options:
             if self.dist_env.is_distributed:
@@ -428,7 +506,17 @@ class ReconstructionPipeline:
         saved_paths: Dict[str, str] = {}
         if self.config.output.get("save_metadata", True) and self.dist_env.rank == 0:
             metadata_path = output_folder / (base_name + "_metadata.txt")
-            metadata_path.write_text(str(asdict(self.config)), encoding="utf-8")
+            payload = asdict(self.config)
+            if self.reconstructor is not None:
+                # Resolved beta (the config holds it only if given).
+                given = self.config.reconstruction.get("beta") is not None
+                payload["beta"] = {"value": float(self.reconstructor.beta),
+                                   "source": "given" if given else "f/bias"}
+            if self.cone_frame is not None:
+                # The saved grids live in the cone frame whatever happens, so
+                # without the matrix beside them they cannot be put back on the sky.
+                payload["cone_frame"] = self.cone_frame.to_dict()
+            metadata_path.write_text(str(payload), encoding="utf-8")
             saved_paths["metadata"] = str(metadata_path)
         return saved_paths
 

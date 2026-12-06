@@ -125,14 +125,14 @@ class TestDistributedSolver:
         d = env.decomp(mesh.shape)
         slab = cp.asarray(delta[d.x_offset:d.x_offset + d.nx_local])
         solver = FFTSolverGPU(delta_on_mesh=slab, mesh=mesh, los=los_strategy,
-                              f=0.8, bias=1.5, RSDspace="RedshiftSpace",
+                              beta=0.8 / 1.5, RSDspace="RedshiftSpace",
                               n_iterations=2, dist=env)
         disp_local = cp.asnumpy(solver.displacement)
         full = env.gather_x_slabs(disp_local)
 
         if env.rank == 0:
             ref_solver = FFTSolverGPU(delta_on_mesh=cp.asarray(delta), mesh=mesh,
-                                      los=los_strategy, f=0.8, bias=1.5,
+                                      los=los_strategy, beta=0.8 / 1.5,
                                       RSDspace="RedshiftSpace", n_iterations=2)
             ref = cp.asnumpy(ref_solver.displacement)
             np.testing.assert_allclose(full, ref, rtol=1e-3, atol=1e-4)
@@ -148,7 +148,7 @@ class TestEndToEnd:
         kwargs = dict(
             data_weights=data_w, random_weights=rand_w,
             RSDspace="RedshiftSpace", nmesh=NMESH, boxsize=BOXSIZE,
-            boxcentre=np.full(3, BOXSIZE / 2), los=None, R_sm=15.0, pbc=True,
+            boxcentre=np.full(3, BOXSIZE / 2), los=None, R_sm=15.0, pbc=True, padding=0.0,
             rectype="rec-sym", f=0.8, bias=1.5, MAS="CIC",
             solver_type="ifft", device="gpu",
         )
