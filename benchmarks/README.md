@@ -83,6 +83,25 @@ The output CSV filename encodes the variant, e.g.
 `results/bao_reconstructor_multigrid_mcgs[_gpu].csv` or
 `results/bao_reconstructor_ifft_pyfftw[_gpu].csv`.
 
+`bench_threads.py` measures how the CPU solvers scale with the thread count on
+one node, phase by phase (paint, smoothing, density, solve, shift, total), so the
+plot of time versus threads shows where the scaling stops. Every configuration
+runs in its own subprocess with the thread variables of
+[../docs/threading.md](../docs/threading.md) set for that process (numba, BLAS,
+and `BAORECON_FFT_THREADS` for the `scipy.fft` workers of the iFFT solver and the
+smoothing). With `--pin both` (default) each configuration is also run pinned to
+NUMA node 0 (`numactl`, or `taskset` when numactl is missing) to separate
+memory-bandwidth saturation from cross-socket traffic; `pyrecon` is run as the
+reference at `--pyrecon_threads` (default 8 and 16).
+
+```bash
+python benchmarks/bench_threads.py --quick
+python benchmarks/bench_threads.py --nmesh 512 1024 --threads 1 2 4 8 16 32 64
+```
+
+Output: `results/bench_threads.csv` with the standard columns plus `solver`,
+`threads`, `pin` and `affinity_cpus` (the CPUs the worker actually saw).
+
 > **Heavy configurations.** The full sweeps include very demanding points:
 > `1e8` particles (mass assignment / pipeline) and `nmesh=2048` (scaling). The
 > `2048^3` FFT solve in particular needs tens of GB of RAM (or VRAM); configurations

@@ -352,15 +352,24 @@ def run_worker(worker_fn: Callable[[Dict[str, object]], Sequence[Dict[str, objec
 
 
 def spawn_worker(script: str, spec: Dict[str, object], *, label: str,
-                 timeout: Optional[float] = None) -> List[Dict[str, object]]:
+                 timeout: Optional[float] = None,
+                 prefix: Optional[Sequence[str]] = None,
+                 extra_env: Optional[Dict[str, str]] = None) -> List[Dict[str, object]]:
     """Run ``script`` in a fresh process for one spec and return the rows it emits.
+
+    ``prefix`` is prepended to the command line (e.g. ``["taskset", "-c", "0-15"]``
+    or ``["numactl", "--cpunodebind=0", "--membind=0"]`` to pin the worker) and
+    ``extra_env`` overrides environment variables for the worker only, so thread
+    counts read at import time (numba, BLAS) can be set per configuration.
 
     Failures (non-zero exit, an OOM kill, a timeout, or malformed output) are
     reported and turned into an empty list so a single heavy/failing backend does
     not abort the whole sweep.
     """
-    cmd = [sys.executable, str(script), WORKER_FLAG, json.dumps(spec)]
+    cmd = list(prefix or []) + [sys.executable, str(script), WORKER_FLAG, json.dumps(spec)]
     env = os.environ.copy()
+    if extra_env:
+        env.update({k: str(v) for k, v in extra_env.items()})
     env["PYTHONPATH"] = os.pathsep.join(
         p for p in (str(REPO_ROOT), env.get("PYTHONPATH", "")) if p)
     try:
