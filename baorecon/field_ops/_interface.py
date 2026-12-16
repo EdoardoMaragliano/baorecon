@@ -11,6 +11,7 @@ import numpy as np
 
 from baorecon.field_ops import cpu as _cpu
 from baorecon.field_ops.cpu import shifted_positions_rsd  # host-side kernel, no GPU variant
+from baorecon.utils.backend import fft_workers
 from baorecon.utils.loggers import setup_logger
 
 logger = setup_logger(__name__)
@@ -144,12 +145,12 @@ def smoothed_field(field_on_mesh, mesh, smoothing_radius, dist_fft=None):
 
     if xp is np:
         import scipy.fft as sfft
-        delta_k = sfft.rfftn(field_on_mesh, axes=(0, 1, 2), workers=-1)
+        delta_k = sfft.rfftn(field_on_mesh, axes=(0, 1, 2), workers=fft_workers())
         delta_k *= sx[:, None, None]          # in-place, no full-grid temp
         delta_k *= sy[None, :, None]
         delta_k *= sz[None, None, :]
         return sfft.irfftn(delta_k, axes=(0, 1, 2), s=field_on_mesh.shape,
-                           workers=-1, overwrite_x=True)   # reuse delta_k's buffer
+                           workers=fft_workers(), overwrite_x=True)   # reuse delta_k's buffer
 
     delta_k = xp.fft.rfftn(field_on_mesh, axes=(0, 1, 2))
     delta_k *= sx[:, None, None]; delta_k *= sy[None, :, None]; delta_k *= sz[None, None, :]

@@ -20,6 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scaled complex scratch are materialised any more.
 
 ### Changed
+- `BAORECON_FFT_THREADS` now bounds the `scipy.fft` transforms of the CPU
+  iFFT solver and of the Gaussian smoothing too (`workers`), not only FFTW.
+  Until now those transforms always used every core (`workers=-1`), so the
+  thread limits of a run never applied to the FFT stage; unset, the
+  behaviour is unchanged.
 - `MultigridSolver` with `smoother="mcgs"` defaults to `v_cycles=4`,
   `n_smooth=3` (Jacobi keeps 6 and 5). Calibrated at N=512 in float64: mcgs
   reaches the Jacobi residual and displacement error in about half the time.

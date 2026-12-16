@@ -12,7 +12,7 @@ by an environment variable; there is no single baorecon flag.
 | `OMP_NUM_THREADS` | OpenMP-based BLAS / library threads | all cores |
 | `OPENBLAS_NUM_THREADS`, `MKL_NUM_THREADS` | NumPy linear-algebra BLAS backend | all cores |
 | `NUMEXPR_NUM_THREADS` | numexpr, if present | all cores |
-| `BAORECON_FFT_THREADS` | FFTW threads (only when `BAORECON_FFT=pyfftw`) | all cores |
+| `BAORECON_FFT_THREADS` | CPU FFT threads: `scipy.fft` workers (iFFT solver and smoothing) and FFTW threads when `BAORECON_FFT=pyfftw` | all cores |
 
 Notes:
 
