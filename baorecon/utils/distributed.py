@@ -404,6 +404,20 @@ class MultiDeviceComm(_NcclDeviceOps, LoopbackComm):
         self._nccl = nccl_comm
         self.device_id = device_id
 
+    # The ranks are threads of one process, so they share the GIL and the CUDA
+    # driver locks. A rank that has enqueued its half of a transfer must not go
+    # on to a call that blocks on the device (a cuFFT plan, a host read-back)
+    # while a peer still needs those locks to enqueue the other half: both would
+    # wait forever. Hence the host barrier after every transfer. Ranks launched
+    # by mpirun are separate processes and do not need it.
+    def alltoall(self, send, recv):
+        super().alltoall(send, recv)
+        self._hub.barrier.wait()
+
+    def exchange_halos(self, to_left, to_right, from_left, from_right):
+        super().exchange_halos(to_left, to_right, from_left, from_right)
+        self._hub.barrier.wait()
+
     @classmethod
     def world(cls, devices):
         """Endpoints (one per CUDA device id in ``devices``) sharing one clique."""

@@ -408,13 +408,52 @@ class TestMultiDeviceComm:
             _NcclDeviceOps,
         )
 
-        assert MultiDeviceComm.alltoall is _NcclDeviceOps.alltoall
-        assert MultiDeviceComm.exchange_halos is _NcclDeviceOps.exchange_halos
+        # The transfers wrap the NCCL ones (see the next test), so it is the base
+        # class order that decides which implementation super() reaches.
+        mro = MultiDeviceComm.__mro__
+        assert mro.index(_NcclDeviceOps) < mro.index(LoopbackComm)
         # host-side collectives stay shared-memory (thread hub)
         assert MultiDeviceComm.allreduce_sum is LoopbackComm.allreduce_sum
         assert MultiDeviceComm.allreduce_inplace is LoopbackComm.allreduce_inplace
         assert MultiDeviceComm.gather_slabs is LoopbackComm.gather_slabs
         assert MultiDeviceComm.barrier is LoopbackComm.barrier
+
+    @pytest.mark.parametrize("op,n_args", [("alltoall", 2), ("exchange_halos", 4)])
+    def test_no_rank_leaves_a_transfer_before_its_peers_enqueued_it(self, monkeypatch, op, n_args):
+        """Regression: the ranks are threads sharing the GIL and the CUDA driver
+        locks, so a rank that went on to a blocking device call before its peer
+        had enqueued the matching transfer deadlocked run_multi_gpu."""
+        import threading
+        import time
+
+        from baorecon.utils.distributed import (
+            MultiDeviceComm,
+            _LoopbackHub,
+            _NcclDeviceOps,
+        )
+
+        enqueued = []
+
+        def fake_nccl_op(self, *buffers):
+            time.sleep(0.2 * self.rank)      # rank 1 is late
+            enqueued.append(self.rank)
+
+        monkeypatch.setattr(_NcclDeviceOps, op, fake_nccl_op)
+        hub = _LoopbackHub(2)
+        seen = {}
+
+        def rank_main(rank):
+            comm = object.__new__(MultiDeviceComm)      # no NCCL communicator needed
+            comm._hub, comm.rank, comm.world_size = hub, rank, 2
+            getattr(comm, op)(*[None] * n_args)
+            seen[rank] = sorted(enqueued)
+
+        threads = [threading.Thread(target=rank_main, args=(r,), daemon=True) for r in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=10)
+        assert seen == {0: [0, 1], 1: [0, 1]}
 
     def test_run_multi_gpu_requires_cuda(self):
         from baorecon.utils.backend import CUPY_AVAILABLE
