@@ -348,6 +348,24 @@ def jacobi_jit(v: np.ndarray, f: np.ndarray, jac_buffer: np.ndarray, nmesh_dims:
 #### compute residual on grid ################
 ###############################################
 
+@njit(parallel=True, nogil=True, cache=True)
+def demeaned_sumsq_jit(x: np.ndarray) -> float:
+    """Sum of ``(x - mean(x))**2`` over a flat grid, accumulated in float64.
+
+    The multigrid convergence measure: the periodic operator annihilates
+    constants, so the mean of a residual is the part no smoother can remove.
+    One pass (sum and sum of squares); no full-grid temporary.
+    """
+    n = x.size
+    s = 0.0
+    q = 0.0
+    for i in prange(n):
+        xi = np.float64(x[i])
+        s += xi
+        q += xi * xi
+    return max(q - s * s / n, 0.0)
+
+
 @njit(fastmath=True, parallel=True, nogil=True, cache=True)
 def residual_jit(v: np.ndarray, f: np.ndarray, res_out: np.ndarray, nmesh_dims: np.ndarray,
                  localnmeshx: int, offsetx: int, boxsize: np.ndarray, boxcenter: np.ndarray, 

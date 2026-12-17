@@ -19,6 +19,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   kernel evaluated from the 1-D wavevectors: no `inv_k2` half-grid and no
   scaled complex scratch are materialised any more.
 
+- Multigrid convergence control: `MultigridSolver` (and `BAOReconstructor`
+  through `solver_args`) accepts `tol` and `max_cycles` (default 50). With
+  `tol` the fine level cycles until the relative residual is at most `tol`,
+  and warns when it stagnates or runs out of cycles. Without it the fixed
+  schedule is unchanged. Either way the solver now reports `residual`,
+  `residual_history` and `converged`. The residual is measured with its mean
+  removed, which the periodic operator cannot touch. In float32, use `tol`
+  with `smoother="mcgs"`: the Jacobi residual stalls at ~1e-4-1e-3 because of
+  the mean of its source, with no effect on the displacement.
+
 ### Changed
 - `BAORECON_FFT_THREADS` now bounds the `scipy.fft` transforms of the CPU
   iFFT solver and of the Gaussian smoothing too (`workers`), not only FFTW.
@@ -83,6 +93,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the pipelines save, is `delta_obs / bias` rather than `delta_obs`.
 
 ### Fixed
+- `BAOReconstructor` passed only `smoother` from `solver_args` to the
+  multigrid, silently dropping `v_cycles`, `n_smooth` and `damping`. They are
+  now forwarded, and an unknown multigrid option raises `TypeError`.
 - The multigrid built its coarse levels without a `dtype`, so they fell back to
   float32: a float64 run computed the whole coarse-grid correction in float32
   while the fine level and the shared scratch were float64. Rescaling the source
