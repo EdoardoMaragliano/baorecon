@@ -47,6 +47,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   0.017 at (6, 5), against 0.0014 once the mean is removed. Jacobi is
   unchanged: its constant diagonal turns the same component into a uniform
   offset of the potential, which the gradient removes.
+- mcgs also subtracts the mean of the residual after every fine-level cycle
+  (the demeaning moved from `MultigridSolver` into `solve_fmg`, still on a
+  copy; the constant removed is `removed_constant`). With a radial line of
+  sight and beta > 0 the operator is not symmetric and the solvable source is
+  delta minus a *weighted* mean, not the plain one: after removing only the
+  plain mean, mcgs stalled at a relative residual of ~1e-5 and its
+  displacement differed from Jacobi's by ~1e-5. The correction converges to
+  the weighted mean; in float64 mcgs now reaches 1e-13 and agrees with
+  Jacobi to ~5e-12. Fixed line of sight is unaffected (there the plain mean
+  is already the right one).
 - README trimmed to an overview: the step-by-step and standalone-solver usage
   now lives in `examples/bao_reconstructor_walkthrough.ipynb` (new section 9),
   the thread-control reference in `docs/threading.md`, and the documentation

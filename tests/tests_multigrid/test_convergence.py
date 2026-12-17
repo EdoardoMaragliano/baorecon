@@ -77,9 +77,7 @@ def test_fixed_schedule_is_unchanged_and_reports_its_residual(smoother):
     raw = _RawMultigrid(N_fine=np.array(delta.shape, np.int32), boxsize=np.full(3, BOX),
                         boxcenter=BC_PP, use_plane_parallel=True, dtype=delta.dtype,
                         smoother=smoother)
-    # MultigridSolver hands mcgs a demeaned copy of the source (d79a9ad).
-    src = delta - delta.dtype.type(np.mean(delta, dtype=np.float64)) if smoother == "mcgs" else delta
-    ref = raw.solve_fmg(src, beta=0.4, los=np.array([0.0, 0.0, 1.0]),
+    ref = raw.solve_fmg(delta, beta=0.4, los=np.array([0.0, 0.0, 1.0]),
                         v_cycles=v_cycles, n_smooth=n_smooth, damping=0.4)
     np.testing.assert_array_equal(phi, ref)
     assert s.converged is None
@@ -124,13 +122,42 @@ def test_max_cycles_warns_and_reports_not_converged():
 
 
 def test_stagnation_is_detected_and_warned():
-    """The radial redshift-space operator has a residual floor (its null space is
-    not the constants): an unreachable tol stops there, not at max_cycles."""
-    s = _solver(_source(), "mcgs", plane_parallel=False, tol=1e-12, max_cycles=200)
+    """Below the float64 rounding floor (~1e-14) the residual cannot go: an
+    unreachable tol stops there, not at max_cycles."""
+    s = _solver(_source(), "mcgs", tol=1e-18, max_cycles=200)
     with pytest.warns(UserWarning, match="stagnated"):
         s.potential
     assert s.converged is False
     assert len(s.residual_history) < 200
+
+
+@pytest.mark.parametrize("smoother", ["jacobi", "mcgs"])
+def test_radial_converges_to_the_same_solution_for_both_smoothers(smoother):
+    """Radial line of sight, beta > 0: the operator is not symmetric, so the
+    solvable source is f minus a *weighted* mean. mcgs used to stall at ~1e-5
+    after subtracting the plain mean; with the per-cycle residual-mean
+    correction it converges, and to the solution Jacobi reaches on its own."""
+    delta = _source(mean=0.05)
+    s = _solver(delta, smoother, plane_parallel=False, tol=1e-11, max_cycles=60)
+    psi = s.displacement
+    assert s.converged is True
+    ref = _solver(delta, "jacobi", plane_parallel=False, tol=1e-11, max_cycles=60).displacement
+    rel = np.sqrt(((psi - ref) ** 2).sum(-1).mean() / (ref ** 2).sum(-1).mean())
+    assert rel < 1e-9, rel
+
+
+def test_radial_mcgs_removes_more_than_the_plain_mean():
+    """The constant mcgs removes is the weighted mean, not the arithmetic one,
+    and the caller's source is left untouched."""
+    delta = _source(mean=0.05)
+    before = delta.copy()
+    raw = _RawMultigrid(N_fine=np.array(delta.shape, np.int32), boxsize=np.full(3, BOX),
+                        boxcenter=BC_RADIAL, use_plane_parallel=False, dtype=delta.dtype,
+                        smoother="mcgs")
+    raw.solve_fmg(delta, beta=0.4, los=np.zeros(3), v_cycles=4, n_smooth=3, tol=1e-11)
+    np.testing.assert_array_equal(delta, before)
+    assert raw.converged is True
+    assert raw.removed_constant != pytest.approx(delta.mean(), rel=1e-9, abs=0)
 
 
 def test_unknown_option_is_rejected():

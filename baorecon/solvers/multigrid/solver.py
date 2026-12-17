@@ -26,7 +26,7 @@ from baorecon.solvers.multigrid._kernels import (
     reduce_jit,
     residual_jit,
     multicolor_gs_jit,
-    demeaned_sumsq_jit,
+    mean_and_demeaned_sumsq_jit,
 )
 from baorecon.utils.formatters import format_mas, round_to_multigrid_friendly
 from baorecon.utils.loggers import setup_logger
@@ -209,27 +209,56 @@ class _RawMultigrid:
         residual is ``||r - mean(r)|| / ||f - mean(f)||``: the periodic operator
         annihilates constants, so the mean is the part no cycle can remove.
 
-        In float32 the Jacobi residual stalls at ~1e-4-1e-3: its source keeps
-        its mean, which piles up as a large constant in ``v`` and costs digits.
-        The displacement (a gradient) is unaffected, but ``tol`` is then not a
-        useful stopping rule for Jacobi; use it with ``mcgs``.
+        The periodic problem is solvable only for ``f - c`` with one particular
+        constant ``c``: the mean of ``f`` with a fixed line of sight, a weighted
+        mean with the radial one (the operator is then not symmetric). With
+        ``mcgs`` the source is copied, its mean removed, and after every
+        fine-level cycle the mean of the residual (how far the constant removed
+        so far is from ``c``) is subtracted too; ``removed_constant`` holds the
+        total. Without that correction mcgs stalls at a residual of ~1e-5 with
+        the radial line of sight. Jacobi needs neither: its constant diagonal
+        turns the unsolvable part into a uniform drift of ``v``, which the
+        gradient removes, so its source is used as given.
+
+        In float32 the Jacobi residual stalls at ~1e-4-1e-3 because of that
+        drift (a large constant in ``v`` costs digits); the displacement is
+        unaffected, but ``tol`` is then not a useful stopping rule for Jacobi.
         """
         fine = self.levels[0]
-        fine.f = input_density.ravel()
+        correct = self.smoother == "mcgs"
+        if correct:
+            fine.f = np.array(input_density, dtype=self._dtype).ravel()   # a private copy
+            mean_f = mean_and_demeaned_sumsq_jit(fine.f)[0]
+            fine.f -= fine.f.dtype.type(mean_f)
+            self.removed_constant = mean_f
+        else:
+            fine.f = input_density.ravel()
+            self.removed_constant = 0.0
         self.residual_history = []
         self.converged = None
-        f_norm = float(np.sqrt(demeaned_sumsq_jit(fine.f)))
+        f_norm = float(np.sqrt(mean_and_demeaned_sumsq_jit(fine.f)[1]))
 
         def rel_residual():
+            """Relative demeaned residual; with mcgs, also move its mean out of f."""
             residual_jit(fine.v, fine.f, fine.temp, fine.dims, fine.local_x, fine.offset_x,
                          self.boxsize, self.boxcenter, beta, los, self.use_plane_parallel)
-            r_norm = float(np.sqrt(demeaned_sumsq_jit(fine.temp)))
-            return r_norm / f_norm if f_norm > 0.0 else 0.0
+            r_mean, r_sumsq = mean_and_demeaned_sumsq_jit(fine.temp)
+            if correct:
+                fine.f -= fine.f.dtype.type(r_mean)
+                self.removed_constant += r_mean
+            return float(np.sqrt(r_sumsq)) / f_norm if f_norm > 0.0 else 0.0
 
         if tol is None:
             logger.info(f"Starting FMG (Cycles={v_cycles}, Smooth={n_smooth}, Damp={damping})...")
-            self._fmg_recursive(0, beta, los, v_cycles, n_smooth, damping)
-            self.residual_history.append(rel_residual())
+            if not correct:
+                self._fmg_recursive(0, beta, los, v_cycles, n_smooth, damping)
+                self.residual_history.append(rel_residual())
+            else:
+                self._fmg_recursive(0, beta, los, v_cycles, n_smooth, damping, fine_cycles=0)
+                for _ in range(v_cycles):
+                    self._v_cycle_recursive(0, beta, los, n_smooth, damping)
+                    residual = rel_residual()
+                self.residual_history.append(residual if v_cycles else rel_residual())
             logger.info(f"FMG done: relative residual {self.residual_history[-1]:.3e} "
                         f"after {v_cycles} fine-level cycles")
             return fine.v.reshape(fine.shape)
@@ -252,11 +281,9 @@ class _RawMultigrid:
                 warnings.warn(
                     f"Multigrid stagnated at relative residual {current:.3e} after "
                     f"{len(self.residual_history)} fine-level cycles, above tol={tol:g}: the "
-                    f"last cycle cut it by only {previous / current:.2f}x. Floors of ~1e-5-1e-4 "
-                    f"are expected with the radial line of sight and beta > 0; float32 also limits "
-                    f"how low it can go, and with smoother='jacobi' the mean of the source "
-                    f"(not removed for Jacobi) raises that float32 floor to ~1e-3.",
-                    UserWarning, stacklevel=3)
+                    f"last cycle cut it by only {previous / current:.2f}x. float32 limits how "
+                    f"low it can go, and with smoother='jacobi' the drift of v raises that "
+                    f"floor to ~1e-3.", UserWarning, stacklevel=3)
                 break
             previous = current
         else:
@@ -344,9 +371,11 @@ class MultigridSolver(PoissonSolver):
     the final one without ``tol``) and ``converged`` whether ``tol`` was met
     (None without ``tol``).
 
-    With ``smoother="mcgs"`` the mean of ``delta_on_mesh`` is subtracted
-    before the solve (on a copy), since the periodic operator cannot represent
-    it and the smoother would otherwise fold it into the displacement.
+    With ``smoother="mcgs"`` the constant the periodic operator cannot
+    represent is removed from (a copy of) ``delta_on_mesh``: its mean before the
+    solve, then the mean of the residual after every fine-level cycle, which
+    with the radial line of sight converges to the weighted mean the solvable
+    problem needs. Otherwise the smoother would fold it into the displacement.
     """
 
     # Default (v_cycles, n_smooth) per smoother.
@@ -403,18 +432,10 @@ class MultigridSolver(PoissonSolver):
         nmesh = np.asarray(self.mesh.nmesh, dtype=np.int32)
         box = np.asarray(self.mesh.boxsize, dtype=self._dtype)
         boxcenter = np.asarray(self.mesh.boxcentre, dtype=self._dtype)
+        # With mcgs the raw solver copies delta and handles its constant (see
+        # _RawMultigrid.solve_fmg); the caller's field is never modified.
         delta = self.delta_on_mesh
-        if self._smoother == "mcgs":
-            # Periodic stencils annihilate constants, so L v = f is solvable only
-            # when f has zero mean. The mean of the painted overdensity is not
-            # zero, and what multicolour Gauss-Seidel does with the unsolvable
-            # part depends on the sweep count and ends up in Psi (0.1 Mpc/h at
-            # the (4, 3) default on a 64^3 test field). Jacobi's constant
-            # diagonal turns it into a uniform offset of phi, which the gradient
-            # removes, so it is left alone. A copy: the caller's field is kept.
-            mean = np.mean(delta, dtype=np.float64)
-            delta = delta - delta.dtype.type(mean)
-    
+
         if self._raw is None:
             logger.debug("Initializing internal RawMultigrid")
             self._raw = _RawMultigrid(N_fine=nmesh, boxsize=box, boxcenter=boxcenter,
