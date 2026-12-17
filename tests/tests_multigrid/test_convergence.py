@@ -54,9 +54,17 @@ def _independent_residual(phi, delta, plane_parallel=True, beta=0.4):
 
 
 def test_demeaned_sumsq_matches_numpy():
-    x = np.random.default_rng(1).standard_normal(10_000).astype(np.float32) + 3.0
-    expected = np.sum((x.astype(np.float64) - x.astype(np.float64).mean()) ** 2)
+    x = np.random.default_rng(1).standard_normal(10_000) + 3.0
+    expected = np.sum((x - x.mean()) ** 2)
     assert demeaned_sumsq_jit(x) == pytest.approx(expected, rel=1e-10)
+
+
+def test_demeaned_sumsq_when_the_mean_dominates():
+    """Regression: a one-pass sum(x^2) - sum(x)^2/n returned 0 here (the Jacobi
+    residual of a source with non-zero mean is a large constant plus a tiny rest)."""
+    rest = 1e-11 * np.random.default_rng(2).standard_normal(1_000_000)
+    x = 6e-4 + rest - rest.mean()
+    assert demeaned_sumsq_jit(x) == pytest.approx(np.sum((rest - rest.mean()) ** 2), rel=1e-6, abs=0)
 
 
 @pytest.mark.parametrize("smoother", ["jacobi", "mcgs"])
@@ -116,8 +124,9 @@ def test_max_cycles_warns_and_reports_not_converged():
 
 
 def test_stagnation_is_detected_and_warned():
-    """float32 floors the residual: an unreachable tol stops at the floor, not at max_cycles."""
-    s = _solver(_source(dtype=np.float32), "mcgs", tol=1e-12, max_cycles=200)
+    """The radial redshift-space operator has a residual floor (its null space is
+    not the constants): an unreachable tol stops there, not at max_cycles."""
+    s = _solver(_source(), "mcgs", plane_parallel=False, tol=1e-12, max_cycles=200)
     with pytest.warns(UserWarning, match="stagnated"):
         s.potential
     assert s.converged is False

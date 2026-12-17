@@ -354,16 +354,20 @@ def demeaned_sumsq_jit(x: np.ndarray) -> float:
 
     The multigrid convergence measure: the periodic operator annihilates
     constants, so the mean of a residual is the part no smoother can remove.
-    One pass (sum and sum of squares); no full-grid temporary.
+    Two passes (mean, then squared deviations), no full-grid temporary. A
+    one-pass ``sum(x**2) - sum(x)**2 / n`` cancels catastrophically when the
+    mean dominates, as in the Jacobi residual of a source with non-zero mean.
     """
     n = x.size
     s = 0.0
+    for i in prange(n):
+        s += np.float64(x[i])
+    mean = s / n
     q = 0.0
     for i in prange(n):
-        xi = np.float64(x[i])
-        s += xi
-        q += xi * xi
-    return max(q - s * s / n, 0.0)
+        d = np.float64(x[i]) - mean
+        q += d * d
+    return q
 
 
 @njit(fastmath=True, parallel=True, nogil=True, cache=True)

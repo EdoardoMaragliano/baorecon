@@ -252,8 +252,8 @@ class _RawMultigrid:
                 warnings.warn(
                     f"Multigrid stagnated at relative residual {current:.3e} after "
                     f"{len(self.residual_history)} fine-level cycles, above tol={tol:g}: the "
-                    f"last cycle cut it by only {previous / current:.2f}x. Floors of ~1e-4 are "
-                    f"expected with the radial line of sight and beta > 0; float32 also limits "
+                    f"last cycle cut it by only {previous / current:.2f}x. Floors of ~1e-5-1e-4 "
+                    f"are expected with the radial line of sight and beta > 0; float32 also limits "
                     f"how low it can go, and with smoother='jacobi' the mean of the source "
                     f"(not removed for Jacobi) raises that float32 floor to ~1e-3.",
                     UserWarning, stacklevel=3)
