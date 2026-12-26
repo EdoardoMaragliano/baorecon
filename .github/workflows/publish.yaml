@@ -21,7 +21,20 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
-        
+        with:
+          fetch-depth: 0   # full history: the check below needs origin/main
+
+      # Only what is on main is ever published. A Release created from a tag on
+      # dev, collab or any other branch stops here, before anything is built.
+      # (release.target_commitish cannot be trusted for this: for an existing
+      # tag it is the default branch whatever the tag points to.)
+      - name: Refuse releases that are not on main
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$GITHUB_REF_NAME ($GITHUB_SHA) is not on main: not publishing to PyPI."
+            exit 1
+          fi
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
