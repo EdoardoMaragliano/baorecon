@@ -120,8 +120,8 @@ class _RawMultigrid:
             ))
         while np.all(dims % 2 == 0) and np.all(dims // 2 >= MIN_COARSE):
             dims = dims // 2
-            self.levels.append(_RawMultigrid.GridLevel(dims, boxsize=self.boxsize, boxcenter=self.boxcenter, 
-                                                       temp_pool=self._global_temp_pool))
+            self.levels.append(_RawMultigrid.GridLevel(dims, boxsize=self.boxsize, boxcenter=self.boxcenter,
+                                                       dtype=self._dtype, temp_pool=self._global_temp_pool))
 
         self.num_levels = len(self.levels)
         # mcgs requires even levels (8-color on a periodic grid). If the bottom
@@ -234,16 +234,44 @@ class _RawMultigrid:
 
 
 class MultigridSolver(PoissonSolver):
-    """Multigrid Poisson/Zel'dovich solver (CPU-only); supports anisotropic grids."""
+    """Multigrid Poisson/Zel'dovich solver (CPU-only); supports anisotropic grids.
 
-    def __init__(self, delta_on_mesh, mesh, f: float, bias: float, los=None, 
+    Parameters
+    ----------
+    delta_on_mesh : numpy array
+        Overdensity already divided by the bias.
+    mesh : Mesh
+    beta : float
+        RSD parameter (0 in real space).
+    los : FixedAxisLOS or array of shape (3,), optional
+        Fixed line of sight; required with ``use_plane_parallel=True``.
+    RSDspace : {"RealSpace", "RedshiftSpace"}
+    use_plane_parallel : bool
+        Fixed line of sight if True, radial otherwise.
+    dtype : numpy dtype
+        Working precision of the whole hierarchy.
+    smoother : {"jacobi", "mcgs"}
+    pbc : bool
+    **kwargs
+        ``v_cycles``, ``n_smooth``, ``damping``. Defaults: (6, 5, 0.4) for
+        ``jacobi``; (4, 3) for ``mcgs``, which matches the Jacobi residual in
+        about half the time.
+
+    With ``smoother="mcgs"`` the mean of ``delta_on_mesh`` is subtracted
+    before the solve (on a copy), since the periodic operator cannot represent
+    it and the smoother would otherwise fold it into the displacement.
+    """
+
+    # Default (v_cycles, n_smooth) per smoother.
+    _FMG_DEFAULTS = {"jacobi": (6, 5), "mcgs": (4, 3)}
+
+    def __init__(self, delta_on_mesh, mesh, beta: float, los=None, 
                  RSDspace: str ="RedshiftSpace", use_plane_parallel=False, dtype = np.float32, smoother="jacobi",
                  pbc=False, **kwargs) -> None:
-        if f is None:
-            raise ValueError("growth rate f must be provided!")
-        if bias is None:
-            raise ValueError("bias must be provided!")
-        super().__init__(delta_on_mesh, mesh, f=f, bias=bias, RSDspace=RSDspace, pbc=pbc)
+        if beta is None:
+            raise ValueError("beta must be provided!")
+        
+        super().__init__(delta_on_mesh, mesh, beta=beta, RSDspace=RSDspace, pbc=pbc)
         self.los = los
         self._use_plane_parallel = use_plane_parallel
         self._raw: Optional[_RawMultigrid] = None
@@ -280,6 +308,16 @@ class MultigridSolver(PoissonSolver):
         box = np.asarray(self.mesh.boxsize, dtype=self._dtype)
         boxcenter = np.asarray(self.mesh.boxcentre, dtype=self._dtype)
         delta = self.delta_on_mesh
+        if self._smoother == "mcgs":
+            # Periodic stencils annihilate constants, so L v = f is solvable only
+            # when f has zero mean. The mean of the painted overdensity is not
+            # zero, and what multicolour Gauss-Seidel does with the unsolvable
+            # part depends on the sweep count and ends up in Psi (0.1 Mpc/h at
+            # the (4, 3) default on a 64^3 test field). Jacobi's constant
+            # diagonal turns it into a uniform offset of phi, which the gradient
+            # removes, so it is left alone. A copy: the caller's field is kept.
+            mean = np.mean(delta, dtype=np.float64)
+            delta = delta - delta.dtype.type(mean)
     
         if self._raw is None:
             logger.debug("Initializing internal RawMultigrid")
@@ -288,17 +326,15 @@ class MultigridSolver(PoissonSolver):
 
         current_los = self._set_los()
 
+        v_cycles, n_smooth = self._FMG_DEFAULTS[self._smoother]
         logger.debug("Calling RawMultigrid.solve_fmg()")
         potential = self._raw.solve_fmg(
-            delta.reshape(tuple(int(n) for n in nmesh)), beta=self.f / self.bias, los=current_los,
-            v_cycles=self._kwargs.get("v_cycles", 6),
-            n_smooth=self._kwargs.get("n_smooth", 5),
+            delta.reshape(tuple(int(n) for n in nmesh)), beta=self.beta, los=current_los,
+            v_cycles=self._kwargs.get("v_cycles", v_cycles),
+            n_smooth=self._kwargs.get("n_smooth", n_smooth),
             damping=self._kwargs.get("damping", 0.4),
         )
         self._raw = None
-        # In place: `potential` is the fine-level solution array, which nothing else
-        # references once the hierarchy is dropped, so there is no need for a copy.
-        np.divide(potential, self.bias, out=potential)
         self._potential = potential
 
     def _compute_displacement_mesh(self) -> None:

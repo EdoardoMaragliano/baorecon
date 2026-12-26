@@ -1,8 +1,8 @@
 """Overdensity field management.
 
 :class:`DensityManager` paints the data/random catalogues onto a mesh and
-builds the overdensity field ``delta``. It is solver-agnostic and centralizes
-box/position/weight formatting.
+builds the overdensity divided by the bias, ``delta_obs / bias``. It is
+solver-agnostic and centralizes box/position/weight formatting.
 """
 
 from typing import Optional
@@ -29,16 +29,14 @@ from baorecon.utils.loggers import setup_logger
 
 logger = setup_logger(__name__)
 
-try:
+from baorecon.utils.backend import CUPY_AVAILABLE
+
+if CUPY_AVAILABLE:
     import cupy as cp
-    from numba import cuda
-    CUPY_AVAILABLE = cuda.is_available()
-except ImportError:
-    CUPY_AVAILABLE = False
 
 
 class DensityManager:
-    """Create and manage the overdensity field (delta) on data/random catalogues."""
+    """Create and manage the overdensity ``delta_obs / bias`` on data/random catalogues."""
 
     def __init__(
         self,
@@ -58,8 +56,21 @@ class DensityManager:
         threshold_randoms: float = 0.01,
         sm_mode: str = "wrap",
         cellsize: Optional[float] = None,
-        mas_parallel: bool = False
+        mas_parallel: bool = False,
+        bias: float = 1.0,
+        dist=None,
     ) -> None:
+        if bias is None or bias <= 0:
+            raise ValueError(f"bias must be positive, got {bias}")
+        # Distribution context (DistEnv). None/serial keeps the single-device
+        # path untouched. In distributed mode every rank holds the full
+        # catalogues (so the derived box geometry is bit-identical across
+        # ranks) and painting filters by slab ownership.
+        from baorecon.utils.distributed import DistEnv
+
+        self.dist = dist if dist is not None else DistEnv.serial()
+        self._dist_fft = None
+
         self._raw_data_pos = data_pos
         self._raw_random_pos = random_pos
         self._raw_data_weights = data_weights
@@ -78,6 +89,7 @@ class DensityManager:
         self.smoothing_radius = smoothing_radius
         self.device = device
         self.threshold_randoms = threshold_randoms
+        self.bias = float(bias)
         self.sm_mode = sm_mode
         self.mas_parallel = mas_parallel
 
@@ -143,6 +155,14 @@ class DensityManager:
         """Lower corner of the survey box in the original survey frame."""
         return self.boxcentre - self.boxsize / 2.0
 
+    def _get_dist_fft(self):
+        """Distributed FFT bound to this mesh (created once, GPU only)."""
+        if self._dist_fft is None:
+            from baorecon.solvers.fft._distributed_fft import DistributedFFT
+
+            self._dist_fft = DistributedFFT(self.dist, self.mesh.shape)
+        return self._dist_fft
+
     @property
     def data_pos(self) -> np.ndarray:
         """The data positions in the survey frame, as given (no copy)."""
@@ -178,26 +198,40 @@ class DensityManager:
         else:
             xp = np
 
+        distributed = self.dist.is_distributed
+        if distributed and self.device != "gpu":
+            raise ValueError("Distributed reconstruction is only implemented for device='gpu'.")
+        dist_fft = self._get_dist_fft() if distributed else None
+
         logger.debug("Assigning data to mesh...")
         data_rho = assign(self._raw_data_pos, self.data_weights, self.mesh,
                           scheme=self.MAS, device=self.device, pbc=self.pbc, parallel=self.mas_parallel,
-                          survey_frame=True)
-        data_rho = smoothed_field(data_rho, self.mesh, self.smoothing_radius)
+                          survey_frame=True, dist=self.dist)
+        data_rho = smoothed_field(data_rho, self.mesh, self.smoothing_radius, dist_fft=dist_fft)
 
         logger.debug("Assigning randoms to mesh...")
         random_rho = assign(self._raw_random_pos, self.random_weights, self.mesh,
                             scheme=self.MAS, device=self.device, pbc=self.pbc, parallel=self.mas_parallel,
-                            survey_frame=True)
-        random_rho = smoothed_field(random_rho, self.mesh, self.smoothing_radius)
+                            survey_frame=True, dist=self.dist)
+        random_rho = smoothed_field(random_rho, self.mesh, self.smoothing_radius, dist_fft=dist_fft)
 
         logger.debug("Computing overdensity field...")
-        alpha = xp.sum(data_rho) / xp.sum(random_rho)
-        threshold = self.threshold_randoms * random_rho.sum() / len(self._raw_random_pos)
+        # In distributed mode the grid sums are slab-local: reduce them
+        # globally before forming alpha and the random threshold (the
+        # catalogue length is already global -- every rank holds the full
+        # catalogue). See the migration audit, E4.
+        sum_data = self.dist.allreduce_sum(float(xp.sum(data_rho)))
+        sum_rand = self.dist.allreduce_sum(float(xp.sum(random_rho)))
+        alpha = sum_data / sum_rand
+        threshold = self.threshold_randoms * sum_rand / len(self._raw_random_pos)
         th_mask = random_rho <= threshold
 
         xp.multiply(random_rho, alpha, out=random_rho)
         xp.subtract(data_rho, random_rho, out=data_rho)
         xp.putmask(random_rho, th_mask, 1.0)
+        # Bias in the scratch denominator: delta_obs / bias with no extra pass.
+        if self.bias != 1.0:
+            random_rho *= self.bias
         xp.divide(data_rho, random_rho, out=data_rho)
         xp.putmask(data_rho, th_mask, 0.0)
 

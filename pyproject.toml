@@ -48,6 +48,10 @@ notebook = [
 gpu = [
     "cupy-cuda12x>=13.0,<15",
 ]
+multigpu = [
+    "cupy-cuda12x>=13.0,<15",
+    "mpi4py>=3.1,<5",
+]
 docs = [
     "sphinx>=8.0,<10",
     "sphinx-rtd-theme>=3.0,<4",

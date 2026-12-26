@@ -13,7 +13,6 @@ import numpy as np
 from baorecon.field_ops import interpolate_vector_field
 from baorecon.solvers._interface import PoissonSolver
 from baorecon.solvers.fft._common import (
-    build_inv_k2,
     divergence_from_components,
     prepare_k_components,
 )
@@ -78,36 +77,114 @@ if _cupy is not None:
         parallel = s * versor;
         ''',
         'reconstruct_parallel_vector')
+    # out = (sign * i) * k_axis [* 1/(bias k^2)] * v, with |k|^2 evaluated on the
+    # fly from the three 1-D wavevector arrays. This replaces the materialized
+    # ``inv_k2_bias`` real half-grid (~0.5 grid) and the ``scaled_k`` complex
+    # scratch (~1 grid) of the previous implementation: nothing k-dependent is
+    # stored beyond the 1-D arrays. The DC handling is positional (k^2 == 0
+    # emits 0, exactly what ``build_inv_k2`` encoded by index), which also makes
+    # the kernel correct on a ky-slab of a distributed k-grid with no rank-aware
+    # special case. ``i`` indexes a C-contiguous (nxk, nyk, nzk) complex grid.
+    _scale_component_k = _cupy.ElementwiseKernel(
+        'C v, raw float32 kx, raw float32 ky, raw float32 kz, '
+        'float32 inv_bias, float32 sign, int32 axis, int32 use_inv_k2, '
+        'int32 nyk, int32 nzk',
+        'C out',
+        '''
+        const long iz = i % nzk;
+        const long iy = (i / nzk) % nyk;
+        const long ix = i / ((long)nyk * nzk);
+        const float ka = (axis == 0) ? kx[ix] : ((axis == 1) ? ky[iy] : kz[iz]);
+        float fac = sign * ka;
+        if (use_inv_k2) {
+            const float kxv = kx[ix];
+            const float kyv = ky[iy];
+            const float kzv = kz[iz];
+            const float k2 = kxv * kxv + kyv * kyv + kzv * kzv;
+            fac = (k2 > 0.0f) ? fac * inv_bias / k2 : 0.0f;
+        }
+        out = C(-fac * v.imag(), fac * v.real());
+        ''',
+        'scale_component_k')
 else:
     _project_grad_onto_los = None
     _reconstruct_parallel_vector = None
+    _scale_component_k = None
 
 
 class FFTSolverGPU(PoissonSolver):
-    """FFT-based Poisson/Zel'dovich solver on the GPU (CuPy)."""
+    """FFT Poisson/Zel'dovich solver on the GPU (CuPy).
 
-    def __init__(self, delta_on_mesh, mesh, los=None, f=None, bias=1.0,
-                 RSDspace="RealSpace", n_iterations=3, pbc=False) -> None:
-        super().__init__(delta_on_mesh, mesh, f=f, bias=bias, RSDspace=RSDspace, pbc=pbc)
+    Parameters
+    ----------
+    delta_on_mesh : numpy or cupy array
+        Overdensity already divided by the bias.
+    mesh : Mesh
+    los : FixedAxisLOS or LocalLOS, optional
+        Required for the RSD iterations.
+    beta : float, optional
+        RSD parameter; None means 0.
+    RSDspace : {"RealSpace", "RedshiftSpace"}
+    n_iterations : int
+        Burden iterations in redshift space.
+    pbc : bool
+    dist : DistEnv, optional
+        Distribution context; None or a serial environment keeps the
+        single-GPU path untouched.
+
+    With a distributed environment (``dist`` with ``world_size > 1``),
+    ``delta_on_mesh`` is this rank's x-slab, every transform routes through the
+    slab :class:`~baorecon.solvers.fft._distributed_fft.DistributedFFT`, the
+    1-D ky array is sliced to the rank's ky block, and the displacement is kept
+    in a halo-extended slab for cross-rank read-back. The Burden loop itself is
+    identical to the single-GPU path.
+    """
+
+    # Read-back ghost width for the distributed displacement grid: sized for
+    # the widest supported read stencil (TSC), so any MAS can read from it.
+    _DISP_HALO = 2
+
+    def __init__(self, delta_on_mesh, mesh, los=None, beta=None,
+                 RSDspace="RealSpace", n_iterations=3, pbc=False, dist=None) -> None:
+        super().__init__(delta_on_mesh, mesh, beta=beta, RSDspace=RSDspace, pbc=pbc)
+        from baorecon.utils.distributed import DistEnv
+
         self.los = los
         self.n_iterations = n_iterations
+        self.dist = dist if dist is not None else DistEnv.serial()
         self.backend = get_fft_backend("gpu")
         self.xp = self.backend.xp
-        self.fft = self.backend.fft
+        self._init_fft()
         self._complex_j = self.xp.complex64(1j)
         self._k_host = None
+        self._displacement_ext = None
+        self._disp_halo_filled = False
+
+    def _init_fft(self):
+        if self.dist.is_distributed:
+            from baorecon.solvers.fft._distributed_fft import DistributedFFT
+
+            self.fft = DistributedFFT(self.dist, self.mesh.shape)
+        else:
+            self.fft = self.backend.fft
 
     def __getstate__(self):
         state = self.__dict__.copy()
-        for key in ("backend", "xp", "fft", "_complex_j", "_k_host"):
+        # "dist" holds live NCCL/MPI handles and cannot be pickled; a restored
+        # solver comes back serial (its grids are this rank's slabs).
+        for key in ("backend", "xp", "fft", "_complex_j", "_k_host", "dist"):
             state.pop(key, None)
         return state
 
     def __setstate__(self, state):
         self.__dict__.update(state)
+        if getattr(self, "dist", None) is None:
+            from baorecon.utils.distributed import DistEnv
+
+            self.dist = DistEnv.serial()
         self.backend = get_fft_backend("gpu")
         self.xp = self.backend.xp
-        self.fft = self.backend.fft
+        self._init_fft()
         self._complex_j = self.xp.complex64(1j)
         self._k_host = None
 
@@ -115,10 +192,14 @@ class FFTSolverGPU(PoissonSolver):
         """Cached host 1-D wavevector arrays ``(kx, ky, kz)``.
 
         Cached on the host and uploaded per method; recomputing the 1-D arrays
-        on every displacement/potential pass is pure waste.
+        on every displacement/potential pass is pure waste. In distributed mode
+        ``ky`` is this rank's ky block (kx/kz stay global on every rank).
         """
         if self._k_host is None:
-            self._k_host = prepare_k_components(self.mesh.cell_size, self.mesh.nmesh)
+            kx, ky, kz = prepare_k_components(self.mesh.cell_size, self.mesh.nmesh)
+            if self.dist.is_distributed:
+                ky = self.fft.decomp.ky_slice(ky)
+            self._k_host = (kx, ky, kz)
         return self._k_host
 
     def _compute_displacement_mesh(self) -> None:
@@ -128,7 +209,7 @@ class FFTSolverGPU(PoissonSolver):
     def _compute_displacement_iterative_potential(self, n_iterations=3) -> None:
         """Iterative Zel'dovich (Burden) reconstruction of the displacement, on the GPU.
 
-        Each iteration solves the potential ``phi = delta / (bias k^2)``, takes
+        Each iteration solves the potential ``phi = delta / k^2``, takes
         its gradient, projects the gradient onto the line of sight, and uses the
         divergence of that parallel field to correct the density. On convergence
         the displacement is ``psi = grad(phi)``. Everything stays device-resident.
@@ -141,12 +222,14 @@ class FFTSolverGPU(PoissonSolver):
         # on the device. Keep it read-only if you touch the loop below.
         delta_dev = self.backend.to_device(self.delta_on_mesh)
 
+        # 1-D wavevectors only: |k|^2 and 1/k^2 are evaluated on the fly inside
+        # _scale_component_k, so no k-dependent grid is ever materialized.
         kx_h, ky_h, kz_h = self._k_components()
-        kx, ky, kz = xp.asarray(kx_h), xp.asarray(ky_h), xp.asarray(kz_h)
+        kx = xp.asarray(kx_h, dtype=xp.float32)
+        ky = xp.asarray(ky_h, dtype=xp.float32)
+        kz = xp.asarray(kz_h, dtype=xp.float32)
         k_comps = (kx, ky, kz)
-        k_bcast = (kx[:, None, None], ky[None, :, None], kz[None, None, :])
-
-        inv_k2_bias = build_inv_k2(k_comps, bias=self.bias)
+        nyk, nzk = int(ky.size), int(kz.size)
 
         # The line of sight sets the geometry of the projection:
         #  * FixedAxisLOS (plane-parallel): n_hat is a fixed Cartesian axis, so the
@@ -167,19 +250,22 @@ class FFTSolverGPU(PoissonSolver):
         delta_k = self.fft.rfftn(delta_dev)
         temp_k_comp = xp.empty_like(delta_k)   # reused complex scratch
 
-        if axis is not None:
-            ka = k_bcast[axis]                      # k along the LOS axis
-        elif radial and n_iterations > 0:
+        if radial and n_iterations > 0:
             # Radial LOS geometry as scalars for the on-the-fly versor, plus the
             # parallel magnitude s (no versor grid). The scatter scratch is not
             # allocated here: the loop below recycles the last gradient component's
-            # buffer for it, and the scaled potential lives in delta_k in place.
+            # buffer for it.
             mc, cs = self.los.min_corner, self.los.cell_size
             min_x, min_y, min_z = float(mc[0]), float(mc[1]), float(mc[2])
             cell_x, cell_y, cell_z = float(cs[0]), float(cs[1]), float(cs[2])
+            if self.dist.is_distributed:
+                # The versor kernels recover the cell x-index from the local
+                # flat index; shifting min_x by the slab origin makes the
+                # coordinate global with no kernel change (audit E6).
+                min_x += self.fft.decomp.x_offset * cell_x
             ny, nz = int(delta_dev.shape[1]), int(delta_dev.shape[2])
             s = xp.empty(delta_dev.shape, dtype=delta_dev.dtype)            # s = grad . n_hat
-        elif n_iterations > 0:
+        elif axis is None and n_iterations > 0:
             raise TypeError(
                 f"FFTSolverGPU does not support line-of-sight strategy "
                 f"{type(self.los).__name__!r}: expected FixedAxisLOS (exposes "
@@ -196,29 +282,30 @@ class FFTSolverGPU(PoissonSolver):
             correction = None
 
             if axis is not None:
-                # Gradient of the potential along the LOS axis: grad_a = d_a phi.
-                xp.multiply(delta_k, inv_k2_bias, out=temp_k_comp)
+                # Gradient of the potential along the LOS axis, in one fused pass:
+                # grad_a_k = -i k_a delta_k / k^2.
+                _scale_component_k(delta_k, kx, ky, kz, 1.0, -1.0,
+                                   axis, 1, nyk, nzk, temp_k_comp)
                 del delta_k
-                temp_k_comp *= ka
-                temp_k_comp *= -self._complex_j
                 grad_a = self.fft.irfftn(temp_k_comp, s=delta_dev.shape)
                 # Divergence of the parallel field (single axis): d_a grad_a.
                 corr_k = self.fft.rfftn(grad_a)
-                corr_k *= ka
-                corr_k *= self._complex_j
-                correction = self.fft.irfftn(corr_k, s=delta_dev.shape)
-                
+                del grad_a
+                _scale_component_k(corr_k, kx, ky, kz, 1.0, 1.0,
+                                   axis, 0, nyk, nzk, temp_k_comp)
+                del corr_k
+                correction = self.fft.irfftn(temp_k_comp, s=delta_dev.shape)
+
             elif radial:
                 # Project the gradient onto the radial LOS: accumulate the parallel
                 # magnitude s = grad.n_hat one gradient component at a time, with the
-                # versor evaluated on the fly by the device kernel (no versor grid).
-                # delta_k comes straight out of an rfftn (above, or at the end of
-                # the previous iteration) and nothing else references it, so scale
-                # the potential *in place* rather than into a second complex grid.
-                delta_k *= inv_k2_bias
-                delta_k *= -self._complex_j
+                # versor evaluated on the fly by the device kernel (no versor grid)
+                # and the k-space scaling -i k_i delta_k / k^2 fused into a single
+                # pass per component (no scaled_k / inv_k2 grids).
+                grad_i = None
                 for i in range(3):
-                    xp.multiply(delta_k, k_bcast[i], out=temp_k_comp)
+                    _scale_component_k(delta_k, kx, ky, kz, 1.0, -1.0,
+                                       i, 1, nyk, nzk, temp_k_comp)
                     # Drop the previous component before allocating the next one,
                     # so the allocator reuses that block instead of transiently
                     # holding two full real grids.
@@ -245,9 +332,9 @@ class FFTSolverGPU(PoissonSolver):
                     _parallel_component, k_comps, _rfftn, _irfftn, xp)
                 del proj_scratch
 
-            # Burden update: reconstructed density = delta - f * div(parallel)
+            # Burden update: reconstructed density = delta - beta * div(parallel)
             # (with the RSD factor 1/(1+beta) on the first iteration).
-            correction *= - self.f
+            correction *= - self.beta
             if iteration == 0:
                 correction /= (1 + self.beta)
             xp.add(delta_dev, correction, out=correction)
@@ -259,13 +346,22 @@ class FFTSolverGPU(PoissonSolver):
         if n_iterations > 0 and radial:
             del s
 
-        # Converged density -> displacement psi = grad(phi), phi = delta/(bias k^2),
+        # Converged density -> displacement psi = grad(phi), phi = delta / k^2,
         # built and kept on the device (the potential is recomputed from psi on demand).
-        displacement_dev = xp.empty(delta_dev.shape + (3,), dtype=delta_dev.dtype)
+        # In distributed mode the grid is allocated with read-back ghost planes
+        # up front and the components are written into the interior view, so no
+        # post-hoc extended copy is ever needed for cross-rank interpolation.
+        if self.dist.is_distributed:
+            w = self._DISP_HALO
+            ext_shape = (delta_dev.shape[0] + 2 * w,) + delta_dev.shape[1:] + (3,)
+            self._displacement_ext = xp.empty(ext_shape, dtype=delta_dev.dtype)
+            self._disp_halo_filled = False
+            displacement_dev = self._displacement_ext[w:-w]
+        else:
+            displacement_dev = xp.empty(delta_dev.shape + (3,), dtype=delta_dev.dtype)
         for i in range(3):
-            xp.multiply(k_bcast[i], delta_k, out=temp_k_comp)
-            temp_k_comp *= inv_k2_bias
-            temp_k_comp *= self._complex_j
+            _scale_component_k(delta_k, kx, ky, kz, 1.0, 1.0,
+                               i, 1, nyk, nzk, temp_k_comp)
             displacement_dev[..., i] = self.fft.irfftn(temp_k_comp, s=delta_dev.shape)
 
         del temp_k_comp
@@ -279,19 +375,19 @@ class FFTSolverGPU(PoissonSolver):
         xp = self.xp
 
         kx_h, ky_h, kz_h = self._k_components()
-        kx, ky, kz = xp.asarray(kx_h), xp.asarray(ky_h), xp.asarray(kz_h)
-        k_bcast = (kx[:, None, None], ky[None, :, None], kz[None, None, :])
+        kx = xp.asarray(kx_h, dtype=xp.float32)
+        ky = xp.asarray(ky_h, dtype=xp.float32)
+        kz = xp.asarray(kz_h, dtype=xp.float32)
+        nyk, nzk = int(ky.size), int(kz.size)
 
-        inv_k2 = build_inv_k2((kx, ky, kz))
-
-        # Potential from the displacement: phi_k = i k.psi_k / k^2.
+        # Potential from the displacement: phi_k = i k.psi_k / k^2, with the
+        # i k_a / k^2 scaling fused on the fly (no inv_k2 half-grid).
         disp = self._displacement
         phi_k = None
         for i in range(3):
             psi_k_comp = self.fft.rfftn(xp.ascontiguousarray(disp[..., i]))
-            psi_k_comp *= k_bcast[i]
-            psi_k_comp *= inv_k2
-            psi_k_comp *= self._complex_j
+            _scale_component_k(psi_k_comp, kx, ky, kz, 1.0, 1.0,
+                               i, 1, nyk, nzk, psi_k_comp)
             if phi_k is None:
                 phi_k = psi_k_comp
             else:
@@ -306,7 +402,33 @@ class FFTSolverGPU(PoissonSolver):
         The interpolation runs on the device (``self.displacement`` is a CuPy
         array); only the small per-particle ``(N, 3)`` result is brought back to
         host so the downstream shift math stays host-side numpy.
+
+        In distributed mode ``positions`` must contain only particles owned by
+        this rank (see ``SlabDecomp.owned_mask``); the ghost planes of the
+        extended displacement slab are filled from the neighbours once (copy
+        halos) and the offset-aware read kernels do the rest.
         """
+        if self.dist.is_distributed:
+            from baorecon.mas import read_field_at
+            from baorecon.utils.distributed import halo_exchange_copy
+            from baorecon.utils.formatters import survey_to_box_frame
+
+            _ = self.displacement  # ensure the field (and its halo slab) exists
+            if not self._disp_halo_filled:
+                halo_exchange_copy(self._displacement_ext, self.dist,
+                                   self._DISP_HALO, pbc=self._pbc)
+                # the exchange runs on CuPy's stream; the numba read kernels run
+                # on numba's -- order them explicitly (audit E7).
+                self.xp.cuda.get_current_stream().synchronize()
+                self._disp_halo_filled = True
+            if survey_frame:
+                # The slab read kernels take box-frame positions.
+                positions = survey_to_box_frame(positions, self.mesh.min_corner, self.mesh.boxsize,
+                                                pbc=self._pbc, dtype=np.float32)
+            shifts = read_field_at(self._displacement_ext, positions, self.mesh, self.dist,
+                                   scheme=format_mas(mas), pbc=self._pbc)
+            return _cupy.asnumpy(shifts)
+
         min_corner = (np.asarray(self.mesh.min_corner, dtype=np.asarray(positions).dtype)
                       if survey_frame else None)
         shifts = interpolate_vector_field(

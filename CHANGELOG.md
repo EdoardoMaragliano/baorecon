@@ -7,6 +7,88 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Multi-GPU reconstruction on one node (`feat/multigpu` merged): the mesh is
+  split in x-slabs, one MPI rank per GPU, with the FFTs, the mass assignment
+  (ghost zones) and the displacement read-out distributed over NCCL. Launch
+  with `mpirun -np P` and pass `dist=auto_dist_env()` to `BAOReconstructor`
+  (the YAML pipeline does it by itself), or use `run_multi_gpu` from a
+  notebook. GPU iFFT solver only; per-GPU memory scales as ~1/P. New extra
+  `pip install -e ".[multigpu]"` (mpi4py); see `docs/multigpu.md`.
+- `FFTSolverGPU` fuses the k-space scaling `-i k_a / k^2` into one elementwise
+  kernel evaluated from the 1-D wavevectors: no `inv_k2` half-grid and no
+  scaled complex scratch are materialised any more.
+
+### Changed
+- `BAORECON_FFT_THREADS` now bounds the `scipy.fft` transforms of the CPU
+  iFFT solver and of the Gaussian smoothing too (`workers`), not only FFTW.
+  Until now those transforms always used every core (`workers=-1`), so the
+  thread limits of a run never applied to the FFT stage; unset, the
+  behaviour is unchanged.
+- `MultigridSolver` with `smoother="mcgs"` defaults to `v_cycles=4`,
+  `n_smooth=3` (Jacobi keeps 6 and 5). Calibrated at N=512 in float64: mcgs
+  reaches the Jacobi residual and displacement error in about half the time.
+  Both remain overridable when constructing `MultigridSolver` directly.
+- `MultigridSolver` with `smoother="mcgs"` subtracts the mean of
+  `delta_on_mesh` before the solve, on a copy. The periodic operator cannot
+  represent a constant source, and multicolour Gauss-Seidel folds the
+  unsolvable part into the displacement by an amount that depends on the
+  sweep count: 0.10 Mpc/h on a 64^3 test field at the (4, 3) default versus
+  0.017 at (6, 5), against 0.0014 once the mean is removed. Jacobi is
+  unchanged: its constant diagonal turns the same component into a uniform
+  offset of the potential, which the gradient removes.
+- README trimmed to an overview: the step-by-step and standalone-solver usage
+  now lives in `examples/bao_reconstructor_walkthrough.ipynb` (new section 9),
+  the thread-control reference in `docs/threading.md`, and the documentation
+  map links every package README.
+- `examples/bao_pipeline_parfile.ini` and `bao_pipeline_example.yaml` drop the
+  design notes and history of earlier versions; keys and values are unchanged.
+  The YAML example no longer carries the inert `masking.apply_mask` block.
+
+## [0.10.0] - 2026-12-02
+
+### Added
+- `BAOReconstructor` takes `beta`, the RSD parameter handed to the solver,
+  independent of `f` and `bias` and defaulting to `f / bias` (read back through
+  the read-only `beta` property; `print_info` says whether it was given). The
+  three numbers now have one role each: `bias` is the amplitude of the observed
+  field and only normalises the density, `beta` drives the solver, and `f` --
+  the true growth rate -- enters only the line-of-sight term of the shift. This
+  is what a sample with purity `P` (uniform interlopers) needs: divide by
+  `b * P`, solve with `f / b`, shift with the true `f`, which the old two-number
+  interface could not express. baorecon itself knows nothing about purity.
+  Unlike `pyrecon`'s `set_cosmo(beta=...)`, `beta` does not override `f`. It is
+  a keyword at the end of the signature, so positional calls are unaffected; a
+  negative or non-finite value is a `ValueError`, and a value given in real
+  space is ignored with a warning. `reconstruct_positions` forwards it, both
+  pipelines read `reconstruction.beta` (absent means the default), and the INI
+  front-end accepts `beta` in `[Recon]`.
+- `DensityManager` takes `bias` (default 1.0) and returns `delta_obs / bias`.
+  The bias multiplies the scratch random-density denominator just before the
+  existing division, so there is no extra pass over the grid and no allocation;
+  a missing or non-positive bias is a `ValueError`.
+
+### Changed
+- The solvers never see `f` or the bias. `PoissonSolver`, `FFTSolverCPU`,
+  `FFTSolverGPU`, `MultigridSolver` and `_pyfftw_cpu.displacement_inplace` take
+  `beta` instead of `f, bias`, and expect `delta_on_mesh` to be already divided
+  by the bias. The FFT solvers' Burden correction uses `-beta` where it used
+  `-f` against a `1 / (bias k^2)` kernel, `build_inv_k2` loses its `bias`
+  argument, and the multigrid no longer divides the potential by the bias after
+  the solve (the in-place division described under 0.9.0 is gone with it).
+  Shifted positions agree with 0.9.0 to rounding: on the CPU to 1 ulp for the
+  FFT solvers and a few ulp for the multigrid, on the GPU within run-to-run
+  noise, for radial and fixed lines of sight in real and redshift space.
+- `BAOReconstructor.delta_on_mesh`, and therefore the `grid_density` product
+  the pipelines save, is `delta_obs / bias` rather than `delta_obs`.
+
+### Fixed
+- The multigrid built its coarse levels without a `dtype`, so they fell back to
+  float32: a float64 run computed the whole coarse-grid correction in float32
+  while the fine level and the shared scratch were float64. Rescaling the source
+  changed the float64 potential by ~2e-9 relative; it is now ~1e-15, like the
+  FFT solver. float32 runs are unchanged.
+
 ## [0.9.0] - 2026-11-10
 
 ### Added
@@ -512,7 +594,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reused a previous pipeline allocation.
 - `resolve_format` now raises clear errors for an unknown format or extension.
 
-[Unreleased]: https://github.com/EdoardoMaragliano/baorecon/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/EdoardoMaragliano/baorecon/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/EdoardoMaragliano/baorecon/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/EdoardoMaragliano/baorecon/compare/v0.8.1...v0.9.0
 [0.8.1]: https://github.com/EdoardoMaragliano/baorecon/compare/v0.7.0...v0.8.1
 [0.7.0]: https://github.com/EdoardoMaragliano/baorecon/releases/tag/v0.7.0

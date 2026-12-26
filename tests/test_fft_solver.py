@@ -39,7 +39,7 @@ def basic_setup():
 def test_fftsolver_smoke(basic_setup, rsd_space, device):
     mesh, delta = basic_setup
     solver = _solver_cls(device)(delta, mesh, los=FixedAxisLOS(2),
-                                 f=0.8, bias=2.0, RSDspace=rsd_space)
+                                 beta=0.4, RSDspace=rsd_space)
     psi = solver.displacement
     assert psi is not None
     assert psi.shape == (mesh.shape[0], mesh.shape[1], mesh.shape[2], 3)
@@ -51,7 +51,7 @@ def test_fftsolver_smoke(basic_setup, rsd_space, device):
 def test_fftsolver_compute_potential(basic_setup, rsd_space, device):
     mesh, delta = basic_setup
     solver = _solver_cls(device)(delta, mesh, los=FixedAxisLOS(2),
-                                 f=0.8, bias=1.0, RSDspace=rsd_space)
+                                 beta=0.8, RSDspace=rsd_space)
     phi = solver.potential
     assert phi is not None
     assert phi.shape == mesh.shape
@@ -74,7 +74,7 @@ def test_fftsolver_analytic_sine_wave(rsd_space, device):
     delta = np.cos(X)
 
     solver = _solver_cls(device)(delta, mesh, los=FixedAxisLOS(2),
-                                 f=0.8, bias=1.0, RSDspace=rsd_space)
+                                 beta=0.8, RSDspace=rsd_space)
     psi = solver.displacement
     phi = solver.potential
 
@@ -92,7 +92,7 @@ def test_fftsolver_analytic_sine_wave(rsd_space, device):
 def test_fftsolver_conservation_of_mean(basic_setup, rsd_space, device):
     mesh, delta = basic_setup
     solver = _solver_cls(device)(delta, mesh, los=FixedAxisLOS(2),
-                                 f=0.5, bias=1.5, RSDspace=rsd_space)
+                                 beta=0.5 / 1.5, RSDspace=rsd_space)
     mean_displacement = np.mean(solver.displacement, axis=(0, 1, 2))
     assert np.allclose(mean_displacement, [0.0, 0.0, 0.0], atol=1e-6)
 
@@ -131,7 +131,7 @@ def test_fftsolver_realistic_grf_closure(device):
     phi_true_real = np.fft.irfftn(phi_k, axes=(0, 1, 2))
 
     solver = _solver_cls(device)(delta_true_real, mesh, los=FixedAxisLOS(2),
-                                 bias=1.0, RSDspace="RealSpace")
+                                 RSDspace="RealSpace")
     psi = solver.displacement
     phi = solver.potential
 

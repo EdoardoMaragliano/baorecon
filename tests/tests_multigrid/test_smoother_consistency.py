@@ -12,11 +12,10 @@ things:
 * **anchor**: both agree with an independent analytic/FFT reference, so they are
   right, not just consistent with a shared bug.
 
-Everything runs through ``solve_fmg`` at the **production defaults**
-(``v_cycles=6, n_smooth=5, damping=0.4``, ``dtype=float32``) -- exactly what
-:class:`~baorecon.solvers.multigrid.solver.MultigridSolver._compute_potential_mesh`
-uses -- so the tests validate the configuration that actually ships, not an
-idealised over-converged one. Full Multigrid is efficient enough that both
+Unless stated otherwise, both smoothers run ``solve_fmg`` at the Jacobi
+production defaults (``v_cycles=6, n_smooth=5, damping=0.4``, ``dtype=float32``),
+so the tests validate a configuration that ships, not an idealised
+over-converged one; Group C also checks the lighter mcgs defaults. Full Multigrid is efficient enough that both
 smoothers already agree to ~1e-5 (relative) at 6 cycles; the one slow case is the
 **radial (local LOS) redshift-space** operator, whose wide-angle terms converge
 much more slowly, so its tolerance is looser. Multigrid is CPU-only, so there is
@@ -209,7 +208,7 @@ def test_deterministic(smoother):
 # ---------------------------------------------------------------------------
 def _public_solver(delta, mesh, smoother):
     return MultigridSolver(
-        delta, mesh, f=0.8, bias=2.0, los=FixedAxisLOS(2),
+        delta, mesh, beta=0.4, los=FixedAxisLOS(2),
         RSDspace="RedshiftSpace", use_plane_parallel=True, smoother=smoother,
     )
 
@@ -230,6 +229,73 @@ def test_public_potential_and_displacement_agree():
     dm = _public_solver(delta, mesh, "mcgs").displacement
     # displacement = -grad(phi): the DC constant drops out, so compare directly.
     assert rel_l2(dj, dm, demean=False) < 1e-2
+
+
+def _random_source(N, seed=0, sigma_cells=2.0):
+    """Mean-zero, Gaussian-smoothed white noise (all scales, unlike make_source)."""
+    w = np.random.default_rng(seed).standard_normal((N, N, N))
+    k = 2.0 * np.pi * np.fft.fftfreq(N)
+    kz = 2.0 * np.pi * np.fft.rfftfreq(N)
+    k2 = k[:, None, None] ** 2 + k[None, :, None] ** 2 + kz[None, None, :] ** 2
+    src = np.fft.irfftn(np.fft.rfftn(w) * np.exp(-0.5 * k2 * sigma_cells ** 2), s=w.shape)
+    return src - src.mean()
+
+
+@pytest.mark.parametrize("beta,ppl,boxcenter", [
+    pytest.param(0.0, True, BC_PP, id="realspace"),
+    pytest.param(0.4, True, BC_PP, id="redshift-planeparallel"),
+])
+def test_mcgs_defaults_reach_the_jacobi_residual(beta, ppl, boxcenter):
+    """Each smoother at its own default: mcgs is no less converged than Jacobi
+    (float64, so the residual is not precision-limited)."""
+    N = 64
+    mesh = Mesh(nmesh=N, boxsize=BOX, boxcentre=boxcenter)
+    delta = _random_source(N)
+    res = {}
+    for smoother in ("jacobi", "mcgs"):
+        phi = MultigridSolver(delta, mesh, beta=beta, los=FixedAxisLOS(2),
+                              RSDspace="RedshiftSpace", use_plane_parallel=ppl,
+                              dtype=np.float64, smoother=smoother).potential
+        res[smoother] = residual_rel_norm(phi, delta, BOX, boxcenter, beta, ppl)
+    assert res["mcgs"] <= res["jacobi"], res
+
+
+@pytest.mark.parametrize("smoother,kwargs,expected", [
+    ("jacobi", {}, (6, 5)),
+    ("mcgs", {}, (4, 3)),
+    ("mcgs", {"v_cycles": 2, "n_smooth": 7}, (2, 7)),
+])
+def test_fmg_defaults_per_smoother(monkeypatch, smoother, kwargs, expected):
+    seen = {}
+
+    def fake_solve_fmg(self, src, **kw):
+        seen.update(kw)
+        return np.zeros(src.shape)
+
+    monkeypatch.setattr(_RawMultigrid, "solve_fmg", fake_solve_fmg)
+    mesh = Mesh(nmesh=8, boxsize=BOX, boxcentre=BC_PP)
+    MultigridSolver(np.zeros((8, 8, 8), np.float32), mesh, beta=0.0, smoother=smoother,
+                    **kwargs).potential
+    assert (seen["v_cycles"], seen["n_smooth"]) == expected
+
+
+def test_mcgs_removes_the_mean_of_its_input():
+    """A constant added to the source must not reach the mcgs displacement:
+    the periodic operator cannot represent it, so the solver subtracts it,
+    leaving the caller's array untouched."""
+    N = 32
+    mesh = Mesh(nmesh=N, boxsize=BOX, boxcentre=BC_PP)
+    delta = _random_source(N).astype(np.float32)
+    shifted = (delta + np.float32(0.05)).copy()
+    before = shifted.copy()
+
+    def psi(src):
+        return np.asarray(MultigridSolver(src, mesh, beta=0.4, los=FixedAxisLOS(2),
+                                          RSDspace="RedshiftSpace", use_plane_parallel=True,
+                                          dtype=np.float32, smoother="mcgs").displacement)
+
+    np.testing.assert_allclose(psi(shifted), psi(delta), rtol=0, atol=1e-5)
+    np.testing.assert_array_equal(shifted, before)
 
 
 # ---------------------------------------------------------------------------

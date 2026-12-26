@@ -56,6 +56,21 @@ def use_pyfftw() -> bool:
     return True
 
 
+def fft_workers() -> int:
+    """Thread count for the CPU FFTs (``scipy.fft``'s ``workers`` argument).
+
+    ``BAORECON_FFT_THREADS`` sets it (a positive integer); unset or invalid, it is
+    ``-1``, i.e. every core, which is what ``scipy.fft`` did before this knob
+    existed. The pyfftw backend reads the same variable, so one setting bounds
+    the FFT stage whichever CPU backend is active. ``OMP_NUM_THREADS`` is
+    deliberately not consulted: it throttles numba and BLAS, not the FFT.
+    """
+    value = os.environ.get("BAORECON_FFT_THREADS")
+    if value and value.isdigit() and int(value) > 0:
+        return int(value)
+    return -1
+
+
 @dataclass
 class FFTBackend:
     """A container for the backend-specific FFT modules and transfer helpers."""

@@ -7,7 +7,7 @@ baorecon documentation
 =======================
 
 This documentation covers the current package structure, including BAO reconstruction,
-solvers, mesh utilities, catalog I/O, and the YAML-driven end-to-end pipeline.
+solvers, mesh utilities, catalog I/O, and the config-driven (YAML or INI) end-to-end pipeline.
 
 
 .. toctree::

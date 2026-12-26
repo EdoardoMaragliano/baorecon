@@ -6,3 +6,5 @@ figures/*
 !figures/.gitkeep
 *.sh
 slurm/*.out
+watch_*.log
+watch_*.pid

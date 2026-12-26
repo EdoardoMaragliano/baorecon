@@ -39,7 +39,7 @@ def catalogs(tmp_path_factory):
     return write(800, tmp / "data.fits"), write(4000, tmp / "random.fits")
 
 
-def _config(tmp_path, catalogs, name, align_cone=False, save=("catalogs",)):
+def _config(tmp_path, catalogs, name, align_cone=False, save=("catalogs",), **recon):
     data_path, random_path = catalogs
     cfg = {
         "catalog": {"data_path": data_path, "random_path": random_path,
@@ -51,7 +51,8 @@ def _config(tmp_path, catalogs, name, align_cone=False, save=("catalogs",)):
         "reconstruction": {"redshift": 0.9, "nmesh": 32, "R_sm": 15.0, "f": 0.8,
                            "bias": 1.5, "pbc": False, "padding": 100.0,
                            "solver_type": "ifft", "device": "cpu",
-                           "threshold_randoms": 0.01, "align_cone": align_cone},
+                           "threshold_randoms": 0.01, "align_cone": align_cone,
+                           **recon},
         "output": {"folder": str(tmp_path / f"out_{name}"), "naming_pattern": name,
                    "format": "fits", "save_metadata": True, "save": list(save)},
         "catalog_name": "equiv",
@@ -137,3 +138,37 @@ def test_run_releases_or_keeps_as_documented(tmp_path, catalogs, Pipeline):
     else:
         assert not kept, ("the capped pipeline must release the catalogue arrays "
                           "as it writes them")
+
+
+# ==================================================
+# beta: config -> pipeline -> reconstructor -> metadata
+# ==================================================
+@pytest.mark.parametrize("Pipeline", PIPELINES)
+def test_pipeline_forwards_beta(tmp_path, catalogs, Pipeline):
+    """reconstruction.beta reaches the reconstructor and changes the result;
+    absent, the default f / bias is used, and passing that value explicitly
+    gives the same positions. The resolved value is written to the metadata."""
+    tag = Pipeline.__name__
+    rsd = {"RSDspace": "RedshiftSpace"}
+    default = _drive(Pipeline, _config(tmp_path, catalogs, f"b_def_{tag}", **rsd))
+    explicit = _drive(Pipeline, _config(tmp_path, catalogs, f"b_exp_{tag}",
+                                        beta=0.8 / 1.5, **rsd))
+    other = _drive(Pipeline, _config(tmp_path, catalogs, f"b_oth_{tag}", beta=0.3, **rsd))
+
+    assert default.reconstructor.beta == 0.8 / 1.5
+    assert other.reconstructor.beta == 0.3
+    assert other.reconstructor.f == 0.8 and other.reconstructor.bias == 1.5
+
+    np.testing.assert_array_equal(default.data_rec_xyz, explicit.data_rec_xyz)
+    np.testing.assert_array_equal(default.random_rec_xyz, explicit.random_rec_xyz)
+    assert np.abs(default.data_rec_xyz - other.data_rec_xyz).max() > 1e-3
+
+    saved = Pipeline(_config(tmp_path, catalogs, f"b_meta_{tag}",
+                             beta=0.3, **rsd)).run()
+    text = open(saved["metadata"]).read()
+    assert "'beta': {'value': 0.3, 'source': 'given'}" in text
+
+    saved = Pipeline(_config(tmp_path, catalogs, f"b_meta_def_{tag}",
+                             **rsd)).run()
+    text = open(saved["metadata"]).read()
+    assert f"'beta': {{'value': {0.8 / 1.5}, 'source': 'f/bias'}}" in text

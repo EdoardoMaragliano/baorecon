@@ -9,7 +9,7 @@ The pipeline is designed for survey-style workflows where inputs are FITS or Par
 It handles:
 
 1. loading data and random catalogs from FITS or Parquet paths
-2. reading a configuration file (YAML, or a 2PCF/Euclid-style INI parameter file)
+2. reading a configuration file (YAML or INI parameter file)
 3. selecting the coordinate, weight, and ID columns (with optional column pruning on read)
 4. converting RA/DEC/redshift to Cartesian coordinates using Astropy cosmology helpers (skipped when `coordinate_system.input` is `cartesian`)
 5. optionally rotating the survey cone onto the `z` axis (`reconstruction.align_cone`, off by default)
