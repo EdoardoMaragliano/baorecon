@@ -19,6 +19,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   kernel evaluated from the 1-D wavevectors: no `inv_k2` half-grid and no
   scaled complex scratch are materialised any more.
 
+- Multigrid convergence control: `MultigridSolver` (and `BAOReconstructor`
+  through `solver_args`) accepts `tol` and `max_cycles` (default 50). With
+  `tol` the fine level cycles until the relative residual is at most `tol`,
+  and warns when it stagnates or runs out of cycles. Without it the fixed
+  schedule is unchanged. Either way the solver now reports `residual`,
+  `residual_history` and `converged`. The residual is measured with its mean
+  removed, which the periodic operator cannot touch. In float32, use `tol`
+  with `smoother="mcgs"`: the Jacobi residual stalls at ~1e-4-1e-3 because of
+  the mean of its source, with no effect on the displacement.
+
 ### Changed
 - `BAORECON_FFT_THREADS` now bounds the `scipy.fft` transforms of the CPU
   iFFT solver and of the Gaussian smoothing too (`workers`), not only FFTW.
@@ -37,6 +47,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   0.017 at (6, 5), against 0.0014 once the mean is removed. Jacobi is
   unchanged: its constant diagonal turns the same component into a uniform
   offset of the potential, which the gradient removes.
+- mcgs also subtracts the mean of the residual after every fine-level cycle
+  (the demeaning moved from `MultigridSolver` into `solve_fmg`, still on a
+  copy; the constant removed is `removed_constant`). With a radial line of
+  sight and beta > 0 the operator is not symmetric and the solvable source is
+  delta minus a *weighted* mean, not the plain one: after removing only the
+  plain mean, mcgs stalled at a relative residual of ~1e-5 and its
+  displacement differed from Jacobi's by ~1e-5. The correction converges to
+  the weighted mean; in float64 mcgs now reaches 1e-13 and agrees with
+  Jacobi to ~5e-12. Fixed line of sight is unaffected (there the plain mean
+  is already the right one).
 - README trimmed to an overview: the step-by-step and standalone-solver usage
   now lives in `examples/bao_reconstructor_walkthrough.ipynb` (new section 9),
   the thread-control reference in `docs/threading.md`, and the documentation
@@ -83,6 +103,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the pipelines save, is `delta_obs / bias` rather than `delta_obs`.
 
 ### Fixed
+- `BAOReconstructor` passed only `smoother` from `solver_args` to the
+  multigrid, silently dropping `v_cycles`, `n_smooth` and `damping`. They are
+  now forwarded, and an unknown multigrid option raises `TypeError`.
 - The multigrid built its coarse levels without a `dtype`, so they fell back to
   float32: a float64 run computed the whole coarse-grid correction in float32
   while the fine level and the shared scratch were float64. Rescaling the source

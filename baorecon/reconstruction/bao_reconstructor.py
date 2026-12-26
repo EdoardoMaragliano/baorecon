@@ -85,7 +85,7 @@ class BAOReconstructor:
         if kwargs:
             unexpected = ", ".join(repr(k) for k in sorted(kwargs))
             hints = []
-            if {"smoother", "v_cycles", "n_smooth", "damping"} & set(kwargs):
+            if {"smoother", "v_cycles", "n_smooth", "damping", "tol", "max_cycles"} & set(kwargs):
                 hints.append("solver options belong in solver_args={...}")
             if "align_cone" in kwargs:
                 hints.append(
@@ -274,6 +274,10 @@ class BAOReconstructor:
                 if CUPY_AVAILABLE and isinstance(delta, cp.ndarray):
                     delta = cp.asnumpy(delta)
                 smoother = self._solver_args.get("smoother", "jacobi")
+                # Everything in solver_args but the smoother and the iFFT's
+                # n_iterations (always present, see __init__) goes to the solve.
+                options = {k: v for k, v in self._solver_args.items()
+                           if k not in ("smoother", "n_iterations")}
                 self._solver = self._solver_class(
                     delta_on_mesh=delta,
                     mesh=self.mesh,
@@ -285,6 +289,7 @@ class BAOReconstructor:
                     smoother=smoother,
                     dtype=self._dtype,
                     pbc=self._pbc,
+                    **options,
                 )
         return self._solver
 
